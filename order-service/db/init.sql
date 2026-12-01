@@ -1,0 +1,47 @@
+-- 第一步：选择订单服务的数据库。
+USE order_db;
+
+-- 第二步：定义订单主表。金额以人民币分保存，所有 DATETIME 值统一写 UTC。
+CREATE TABLE IF NOT EXISTS orders (
+    order_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT 'Java 生成的 UUID v4',
+    buyer_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '订单所属买家',
+    idempotency_key VARCHAR(128) COLLATE utf8mb4_0900_bin NOT NULL COMMENT '同一次下单重试沿用的键',
+
+    product_id VARCHAR(128) COLLATE utf8mb4_0900_bin NOT NULL COMMENT '商品库存服务中的 SKU 标识',
+    product_name TEXT NOT NULL COMMENT '下单时的商品名称快照',
+    unit_price_cents BIGINT NOT NULL COMMENT '下单时的商品单价快照，单位分',
+    quantity INT NOT NULL COMMENT '购买件数',
+    amount_cents BIGINT NOT NULL COMMENT '订单总额，单位分',
+
+    status VARCHAR(20) COLLATE utf8mb4_0900_bin NOT NULL COMMENT '订单当前状态',
+    expires_at DATETIME(3) NULL COMMENT '首次进入待支付时设置的截止时间，UTC',
+    cancel_reason VARCHAR(20) COLLATE utf8mb4_0900_bin NULL COMMENT '待回补或已取消时的原因',
+    created_at DATETIME(3) NOT NULL COMMENT '订单创建时间，UTC',
+    updated_at DATETIME(3) NOT NULL COMMENT '订单最后修改时间，UTC',
+
+    -- 第三步：按订单号查单、阻止重复下单、查询买家列表、扫描到期待支付订单。
+    PRIMARY KEY (order_id),
+    UNIQUE KEY uk_orders_buyer_idempotency (buyer_id, idempotency_key),
+    KEY idx_orders_buyer_created (buyer_id, created_at DESC, order_id DESC),
+    KEY idx_orders_status_expires (status, expires_at, order_id),
+
+    -- 第四步：约束金额、状态及关联字段。
+    CONSTRAINT chk_orders_quantity CHECK (quantity > 0),
+    CONSTRAINT chk_orders_amount CHECK (
+        unit_price_cents >= 0 AND amount_cents >= 0
+        AND amount_cents = CAST(unit_price_cents AS DECIMAL(30, 0)) * quantity
+    ),
+    CONSTRAINT chk_orders_status CHECK (
+        status IN ('PENDING_STOCK', 'PENDING_PAYMENT', 'PAID', 'PENDING_RELEASE', 'CANCELLED', 'REJECTED')
+    ),
+    CONSTRAINT chk_orders_expires_at CHECK (
+        (status IN ('PENDING_STOCK', 'REJECTED') AND expires_at IS NULL)
+        OR (status IN ('PENDING_PAYMENT', 'PAID', 'PENDING_RELEASE', 'CANCELLED') AND expires_at IS NOT NULL)
+    ),
+    CONSTRAINT chk_orders_cancel_reason CHECK (
+        (status IN ('PENDING_RELEASE', 'CANCELLED') AND cancel_reason IS NOT NULL
+            AND cancel_reason IN ('PAYMENT_FAILED', 'PAYMENT_TIMEOUT'))
+        OR (status NOT IN ('PENDING_RELEASE', 'CANCELLED') AND cancel_reason IS NULL)
+    )
+) ENGINE = InnoDB DEFAULT CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci
+    COMMENT = '订单主表，首版一单一 SKU';

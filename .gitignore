@@ -1,0 +1,24 @@
+# Maven 和 Java 构建产物
+target/
+*.class
+
+# IDE 和本机配置
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+.env
+.env.*
+!.env.example
+application-local.properties
+application-local.yml
+application-local.yaml
+
+# 前端依赖、日志和系统文件
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+~$*

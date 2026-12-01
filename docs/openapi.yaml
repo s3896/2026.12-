@@ -1,0 +1,1015 @@
+openapi: 3.0.3
+info:
+  title: 电商订单系统接口契约
+  version: 0.2.0
+  description: 两组联调的目标契约。公网仅开放登记的业务方法及路径。内网库存、健康、指标不经 8088 转发。浏览器离线预览使用本地模拟数据。
+servers:
+  - url: 'http://localhost:8088'
+    description: 拟建 C 网关的本地地址
+tags:
+  - name: 商品
+  - name: 订单
+  - name: 支付
+  - name: 内部库存
+  - name: 运行检查
+    description: 仅内网探活和指标采集
+paths:
+  /api/products:
+    get:
+      tags:
+        - 商品
+      operationId: listProducts
+      summary: 分页浏览商品
+      description: 按 productId 升序返回。 page × size ≤ 10000。
+      parameters:
+        - $ref: '#/components/parameters/Trace'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: 本页商品及总数。
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  '/api/products/{productId}':
+    get:
+      tags:
+        - 商品
+      operationId: getProduct
+      summary: 查看商品详情
+      description: 订单服务可在内网复用此读取接口取得名称与单价。
+      parameters:
+        - $ref: '#/components/parameters/Trace'
+        - $ref: '#/components/parameters/ProductId'
+      responses:
+        '200':
+          description: 商品当前快照。
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+      servers:
+        - url: 'http://localhost:8088'
+          description: 买家经 C 网关
+        - url: 'http://inventory-service:8083'
+          description: Compose 内网商品库存服务
+  /api/orders:
+    post:
+      tags:
+        - 订单
+      operationId: createOrder
+      summary: 提交订单并尝试扣库存
+      description: 首次持久接单返回 201，库存不足会返回状态为 REJECTED 的订单。库存响应不确定时保留 PENDING_STOCK。相同模拟用户、相同幂等键和相同参数重复提交时返回原订单当前状态。 订单号为 UUID v4；确认扣减进入待支付时记录 expiresAt，默认 15 分钟。
+      parameters:
+        - $ref: '#/components/parameters/Trace'
+        - $ref: '#/components/parameters/Buyer'
+        - $ref: '#/components/parameters/Idem'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrder'
+      responses:
+        '200':
+          description: 重放，返回原订单当前状态。
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '201':
+          description: 新订单，读取 status 确认业务结果。
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    get:
+      tags:
+        - 订单
+      operationId: listOrders
+      summary: 分页查看我的订单
+      description: 按 createdAt 降序、orderId 降序稳定排序。 page × size ≤ 10000。
+      parameters:
+        - $ref: '#/components/parameters/Trace'
+        - $ref: '#/components/parameters/Buyer'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: 仅返回本用户订单。
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  '/api/orders/{orderId}':
+    get:
+      tags:
+        - 订单
+      operationId: getOrder
+      summary: 查看我的订单详情
+      description: 轮询本人的订单快照。支付触发返回 202 或库存结果待确认时由此查询。
+      parameters:
+        - $ref: '#/components/parameters/Trace'
+        - $ref: '#/components/parameters/Buyer'
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: 订单当前状态。
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/payments/callback:
+    post:
+      tags:
+        - 支付
+      operationId: acceptPaymentEvent
+      summary: 接收支付最终结果
+      description: 验证签名、金额和流水绑定后，以事件 ID 唯一落库。合法早到事件保存为 WAITING_STOCK 并返回 200；扣减确认后由订单服务推进。已支付却拒单或与关闭结果矛盾时登记待核对。数据库未提交返回 503，支付方重投原事件。
+      parameters:
+        - $ref: '#/components/parameters/Trace'
+        - $ref: '#/components/parameters/PaymentTimestamp'
+        - $ref: '#/components/parameters/PaymentSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentEvent'
+      responses:
+        '200':
+          description: 事件已持久接受；等价的重复投递也返回 200。
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CallbackReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /demo/payments:
+    post:
+      tags:
+        - 支付
+      operationId: triggerDemoPayment
+      summary: 触发模拟支付
+      description: 校验归属；已有尝试优先重放。新尝试须待支付且未到 expiresAt。模拟支付器先持久保存固定结果和投递任务，再同步等最多 3 秒。200 表示已读回对应的业务结果；202 表示已可靠受理、尚未确认，服务端继续投递，客户端查 Location。持久化结果未知时使用原参数重试。
+      parameters:
+        - $ref: '#/components/parameters/Trace'
+        - $ref: '#/components/parameters/Buyer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DemoPayment'
+      responses:
+        '200':
+          description: 返回已应用本次支付结果的订单；成功为 PAID，失败为 PENDING_RELEASE 或 CANCELLED，cancelReason 为 PAYMENT_FAILED。
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '202':
+          description: 支付结果和重投任务已提交；返回订单受理凭证。按 Location 轮询本人订单。
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            Location:
+              required: true
+              description: '相对路径 GET /api/orders/{orderId}，携带同一买家头。'
+              schema:
+                type: string
+                example: /api/orders/b25ef4bb-1317-4b42-a7fd-bad2703b2aba
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DemoPaymentAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /internal/inventory/deductions:
+    servers:
+      - url: 'http://inventory-service:8083'
+        description: 示例 Compose 内网服务地址
+    post:
+      tags:
+        - 内部库存
+      operationId: deductInventory
+      summary: 幂等扣减库存
+      description: '先插入唯一流水 (order_id, operation)，再条件扣减并保存结果，同一事务提交。库存不足也提交原拒绝结果。重复键仅在新事务读取原结果并核参。'
+      parameters:
+        - $ref: '#/components/parameters/Trace'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InventoryCommand'
+      responses:
+        '200':
+          description: 已完成该操作，重复请求返回原操作结果。
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /internal/inventory/releases:
+    servers:
+      - url: 'http://inventory-service:8083'
+        description: 示例 Compose 内网服务地址
+    post:
+      tags:
+        - 内部库存
+      operationId: releaseInventory
+      summary: 按扣减流水回补库存
+      description: 先插入唯一回补流水，核对原成功扣减、商品和数量，再在同一事务回补。重复键回查原结果；无原成功扣减时回滚本次回补。
+      parameters:
+        - $ref: '#/components/parameters/Trace'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InventoryCommand'
+      responses:
+        '200':
+          description: 已完成该操作，重复请求返回原操作结果。
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /actuator/health/readiness:
+    servers:
+      - url: 'http://order-a:8081'
+        description: Compose 内网订单服务 A（B 同路径）
+      - url: 'http://inventory-service:8083'
+        description: Compose 内网商品库存服务
+    get:
+      operationId: javaReadiness
+      tags:
+        - 运行检查
+      summary: Java 服务是否可接流量
+      description: 仅供内网运维调用；8088 公网入口对该路径返回 404。
+      responses:
+        '200':
+          description: 就绪
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    example: UP
+        '503':
+          description: 未就绪
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    example: OUT_OF_SERVICE
+  /actuator/prometheus:
+    servers:
+      - url: 'http://order-a:8081'
+        description: Compose 内网订单服务 A（B 同路径）
+      - url: 'http://inventory-service:8083'
+        description: Compose 内网商品库存服务
+    get:
+      operationId: javaMetrics
+      tags:
+        - 运行检查
+      summary: 采集 Java 服务指标
+      description: 仅供内网运维调用；8088 公网入口对该路径返回 404。
+      responses:
+        '200':
+          description: 采集成功
+          content:
+            text/plain:
+              schema:
+                type: string
+                description: Prometheus 文本格式
+  /health/ready:
+    servers:
+      - url: 'http://gateway:8090'
+        description: Compose 内网网关管理端口
+    get:
+      operationId: gatewayReadiness
+      tags:
+        - 运行检查
+      summary: C 网关是否就绪
+      description: 仅供内网运维调用；8088 公网入口对该路径返回 404。
+      responses:
+        '200':
+          description: 就绪
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    example: UP
+        '503':
+          description: 未就绪
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    example: OUT_OF_SERVICE
+  /metrics:
+    servers:
+      - url: 'http://gateway:8090'
+        description: Compose 内网网关管理端口
+    get:
+      operationId: gatewayMetrics
+      tags:
+        - 运行检查
+      summary: 采集 C 网关指标
+      description: 仅供内网运维调用；8088 公网入口对该路径返回 404。
+      responses:
+        '200':
+          description: 采集成功
+          content:
+            text/plain:
+              schema:
+                type: string
+                description: Prometheus 文本格式
+components:
+  headers:
+    RequestId:
+      description: 本次 HTTP 请求的链路标识。
+      schema:
+        type: string
+  parameters:
+    Trace:
+      name: X-Request-ID
+      in: header
+      required: false
+      description: 可选的链路标识。缺失时由网关生成，与业务幂等键独立。
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    Buyer:
+      name: X-Demo-User
+      in: header
+      required: true
+      description: 实训阶段模拟用户身份。只能读取本人名下订单。
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: '^[A-Za-z0-9_-]{1,64}$'
+        example: demo-001
+    Idem:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 用户发起一次逻辑下单时生成的键，超时重发沿用原值。
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        example: checkout-001
+    ProductId:
+      name: productId
+      in: path
+      description: 商品标识。
+      required: true
+      schema:
+        type: string
+        description: 不透明的字符串标识。
+        example: SKU-1001
+        minLength: 1
+        maxLength: 128
+    OrderId:
+      name: orderId
+      in: path
+      description: 订单标识。
+      required: true
+      schema:
+        type: string
+        description: 订单服务生成的公开 UUID v4。
+        example: b25ef4bb-1317-4b42-a7fd-bad2703b2aba
+        minLength: 1
+        maxLength: 128
+        format: uuid
+    Page:
+      name: page
+      in: query
+      description: 页码，从 1 开始。 page × size 上限 10000；超限返回 400 VALIDATION_ERROR。
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    Size:
+      name: size
+      in: query
+      description: 每页条数。
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    PaymentTimestamp:
+      name: X-Payment-Timestamp
+      in: header
+      required: true
+      description: 十进制 Unix 秒，验签允许 300 秒时钟偏差。
+      schema:
+        type: string
+        minLength: 1
+        pattern: '^[0-9]+$'
+    PaymentSignature:
+      name: X-Payment-Signature
+      in: header
+      required: true
+      description: 小写十六进制 HMAC-SHA256，共 64 位。签名消息为时间戳、英文句点和原始请求体字节依次拼接。
+      schema:
+        type: string
+        minLength: 1
+        pattern: '^[a-f0-9]{64}$'
+  schemas:
+    OrderStatus:
+      type: string
+      enum:
+        - PENDING_STOCK
+        - PENDING_PAYMENT
+        - PAID
+        - PENDING_RELEASE
+        - CANCELLED
+        - REJECTED
+      description: 依次含待扣库存、待支付、已支付、待回补、已取消和库存不足已拒绝。
+    PaymentOutcome:
+      type: string
+      enum:
+        - SUCCESS
+        - FAILED
+      description: 支付方确认的最终结果。每单只允许一次支付尝试，结果固定。
+    Product:
+      type: object
+      required:
+        - productId
+        - name
+        - priceCents
+        - availableStock
+      properties:
+        productId:
+          type: string
+          description: 不透明的字符串标识。
+          example: SKU-1001
+          minLength: 1
+          maxLength: 128
+        name:
+          type: string
+          description: 商品名。
+          example: 手冲细口壶
+        priceCents:
+          type: integer
+          description: 当前单价，单位为人民币分。
+          minimum: 0
+          format: int64
+          example: 16800
+        availableStock:
+          type: integer
+          description: 查询时可售库存，下单时以实际扣减为准。
+          minimum: 0
+          example: 12
+    ProductPage:
+      type: object
+      required:
+        - items
+        - page
+        - size
+        - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Product'
+        page:
+          type: integer
+          description: 当前页码。
+          minimum: 1
+          example: 1
+        size:
+          type: integer
+          description: 每页上限。
+          minimum: 1
+          maximum: 100
+          example: 20
+        total:
+          type: integer
+          description: 符合条件的总条数。
+          minimum: 0
+          format: int64
+          example: 1
+    CreateOrder:
+      type: object
+      description: 服务端自行核价。客户端只发送商品和件数。
+      required:
+        - productId
+        - quantity
+      properties:
+        productId:
+          type: string
+          description: 不透明的字符串标识。
+          example: SKU-1001
+          minLength: 1
+          maxLength: 128
+        quantity:
+          type: integer
+          description: 单个 SKU 的件数。
+          minimum: 1
+          format: int32
+          example: 2
+    Order:
+      type: object
+      required:
+        - orderId
+        - productId
+        - productName
+        - quantity
+        - amountCents
+        - status
+        - createdAt
+        - expiresAt
+        - cancelReason
+      properties:
+        orderId:
+          type: string
+          description: 订单服务生成的公开 UUID v4。
+          example: b25ef4bb-1317-4b42-a7fd-bad2703b2aba
+          minLength: 1
+          maxLength: 128
+          format: uuid
+        productId:
+          type: string
+          description: 不透明的字符串标识。
+          example: SKU-1001
+          minLength: 1
+          maxLength: 128
+        productName:
+          type: string
+          description: 下单时保存的名称快照。
+          example: 手冲细口壶
+        quantity:
+          type: integer
+          description: 单个 SKU 的件数。
+          minimum: 1
+          format: int32
+          example: 2
+        amountCents:
+          type: integer
+          description: 下单时单价快照乘以件数，单位为人民币分。
+          minimum: 0
+          format: int64
+          example: 33600
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        createdAt:
+          type: string
+          description: ISO 8601 带时区的创建时间。
+          example: '2026-11-30T10:15:00+08:00'
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: 初次进入待支付时确定并保留。尚未进入过待支付时为 null。
+          example: '2026-11-30T10:30:00+08:00'
+        cancelReason:
+          type: string
+          nullable: true
+          enum:
+            - PAYMENT_FAILED
+            - PAYMENT_TIMEOUT
+            - null
+          description: 待回补和已取消时有值，其余状态为 null。
+    OrderPage:
+      type: object
+      required:
+        - items
+        - page
+        - size
+        - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Order'
+        page:
+          type: integer
+          description: 当前页码。
+          minimum: 1
+          example: 1
+        size:
+          type: integer
+          description: 每页上限。
+          minimum: 1
+          maximum: 100
+          example: 20
+        total:
+          type: integer
+          description: 符合条件的总条数。
+          minimum: 0
+          format: int64
+          example: 1
+    DemoPayment:
+      type: object
+      required:
+        - orderId
+        - outcome
+      properties:
+        orderId:
+          type: string
+          description: 订单服务生成的公开 UUID v4。
+          example: b25ef4bb-1317-4b42-a7fd-bad2703b2aba
+          minLength: 1
+          maxLength: 128
+          format: uuid
+        outcome:
+          $ref: '#/components/schemas/PaymentOutcome'
+    PaymentEvent:
+      type: object
+      required:
+        - eventId
+        - paymentId
+        - orderId
+        - amountCents
+        - outcome
+      properties:
+        eventId:
+          type: string
+          description: 不透明的字符串标识。
+          example: EVT-01
+          minLength: 1
+          maxLength: 128
+        paymentId:
+          type: string
+          description: 不透明的字符串标识。
+          example: PAY-01
+          minLength: 1
+          maxLength: 128
+        orderId:
+          type: string
+          description: 订单服务生成的公开 UUID v4。
+          example: b25ef4bb-1317-4b42-a7fd-bad2703b2aba
+          minLength: 1
+          maxLength: 128
+          format: uuid
+        amountCents:
+          type: integer
+          description: 支付方确认的订单金额。
+          minimum: 0
+          format: int64
+          example: 33600
+        outcome:
+          $ref: '#/components/schemas/PaymentOutcome'
+    CallbackReceipt:
+      type: object
+      required:
+        - eventId
+        - orderId
+        - accepted
+      properties:
+        eventId:
+          type: string
+          description: 不透明的字符串标识。
+          example: EVT-01
+          minLength: 1
+          maxLength: 128
+        orderId:
+          type: string
+          description: 订单服务生成的公开 UUID v4。
+          example: b25ef4bb-1317-4b42-a7fd-bad2703b2aba
+          minLength: 1
+          maxLength: 128
+          format: uuid
+        accepted:
+          type: boolean
+          enum:
+            - true
+          description: 事件已持久接受。回补可能仍在进行。
+    InventoryCommand:
+      type: object
+      required:
+        - orderId
+        - productId
+        - quantity
+      properties:
+        orderId:
+          type: string
+          description: 订单服务生成的公开 UUID v4。
+          example: b25ef4bb-1317-4b42-a7fd-bad2703b2aba
+          minLength: 1
+          maxLength: 128
+          format: uuid
+        productId:
+          type: string
+          description: 不透明的字符串标识。
+          example: SKU-1001
+          minLength: 1
+          maxLength: 128
+        quantity:
+          type: integer
+          description: 单个 SKU 的件数。
+          minimum: 1
+          format: int32
+          example: 2
+    InventoryReceipt:
+      type: object
+      required:
+        - orderId
+        - productId
+        - quantity
+        - operation
+      properties:
+        orderId:
+          type: string
+          description: 订单服务生成的公开 UUID v4。
+          example: b25ef4bb-1317-4b42-a7fd-bad2703b2aba
+          minLength: 1
+          maxLength: 128
+          format: uuid
+        productId:
+          type: string
+          description: 不透明的字符串标识。
+          example: SKU-1001
+          minLength: 1
+          maxLength: 128
+        quantity:
+          type: integer
+          description: 单个 SKU 的件数。
+          minimum: 1
+          format: int32
+          example: 2
+        operation:
+          type: string
+          enum:
+            - DEDUCTED
+            - RELEASED
+    Error:
+      type: object
+      required:
+        - code
+        - message
+        - requestId
+      properties:
+        code:
+          type: string
+          description: 稳定的机器可读错误码。
+          example: VALIDATION_ERROR
+        message:
+          type: string
+          description: 人类可读的提示。
+          example: 数量必须为正整数
+        requestId:
+          type: string
+          description: 不透明的字符串标识。
+          example: req-demo-001
+          minLength: 1
+          maxLength: 128
+    DemoPaymentAccepted:
+      type: object
+      required:
+        - orderId
+        - accepted
+      properties:
+        orderId:
+          type: string
+          format: uuid
+          example: b25ef4bb-1317-4b42-a7fd-bad2703b2aba
+          description: 订单服务生成的公开 UUID v4。
+        accepted:
+          type: boolean
+          enum:
+            - true
+  responses:
+    BadRequest:
+      description: 字段、请求头或分页参数不合法（VALIDATION_ERROR）。
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: 模拟用户缺失或回调验签失败（DEMO_USER_REQUIRED / INVALID_SIGNATURE）。
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: 资源不存在，或订单不属于当前用户（NOT_FOUND）。
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: 包括 IDEMPOTENCY_CONFLICT、INVALID_ORDER_STATE、PAYMENT_EXPIRED、PAYMENT_CONFLICT、AMOUNT_MISMATCH、OUT_OF_STOCK、NO_DEDUCTION、INVENTORY_CONFLICT。
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: 入口限流（RATE_LIMITED）。客户端适当退避并保留幂等键。
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+        Retry-After:
+          required: true
+          description: 至少等待的整秒数。按实际限流窗口计算，最小 1。
+          schema:
+            type: integer
+            minimum: 1
+            example: 1
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: 依赖暂时不可用（SERVICE_UNAVAILABLE）。创建订单超时应使用原幂等键重试。
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    BadGateway:
+      description: 上游连接失败（BAD_GATEWAY）。同一逻辑下单使用原幂等键重试。
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    GatewayTimeout:
+      description: 网关等待上游超时（GATEWAY_TIMEOUT）。上游操作结果可能已提交。
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
