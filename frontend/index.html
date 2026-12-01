@@ -7,7 +7,7 @@
   <title>屿集 · 咖啡器具商店</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23213f34'/%3E%3Cpath d='m6 22 7-9 5 5 6-10 9 14zM8 26h24m-20 4h16' fill='none' stroke='%23f4dfb1' stroke-width='2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./style.css">
-  <script defer src="./app.js"></script>
+  <script type="module" src="/src/main.js"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -19,14 +19,6 @@
     <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
     <symbol id="cart" viewBox="0 0 24 24"><path d="M2 4h3l2 12h12l2-9H6M9 20h.01m8 0h.01"/></symbol>
   </svg>
-  <header class="mast"><div class="container mast-inner">
-    <a class="logo" href="#shop" aria-label="屿集，回到商品目录"><span class="logo-mark"><svg aria-hidden="true"><use href="#brand"/></svg></span><span>屿集</span></a>
-    <span class="identity">咖啡器具商店</span>
-    <nav aria-label="主导航"><a href="#shop" data-nav="shop">商品目录</a><a href="#orders" data-nav="orders">我的订单<span id="order-count" hidden></span></a></nav>
-    <a class="guide-link" href="#guide" data-nav="guide"><svg class="icon" aria-hidden="true"><use href="#book"/></svg>实训手册</a>
-  </div></header>
-  <main id="content" class="container"></main>
-  <footer><div class="container foot"><span><strong>屿集</strong> · 咖啡器具商店</span><span>开发联调 · 数据由后端接口返回</span></div></footer>
-  <dialog id="detail" aria-labelledby="dialog-title"><div id="dialog-content"></div></dialog>
+  <div id="app" style="display: contents"></div>
 </body>
 </html>

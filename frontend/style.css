@@ -18,3 +18,11 @@ dialog{border:1px solid var(--line);border-radius:14px;padding:0;background:whit
 .photo-placeholder{display:grid;place-items:center;height:100%;min-height:46px;color:#697b6b;background:#edf1e9;border-radius:5px}
 button:disabled{opacity:.52;cursor:not-allowed}
 #quantity{width:7em;padding:6px 8px;border:1px solid var(--line);border-radius:5px}
+.card-end{flex-wrap:wrap;gap:6px}
+.product-detail-button{padding:5px 8px;font-size:.82rem;white-space:nowrap}
+.catalog-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px 22px;margin-bottom:20px}
+.catalog-search{display:flex;flex:1 1 20rem;max-width:32rem;min-width:0;gap:8px}
+.catalog-search input{flex:1;min-width:0;border:1px solid var(--line);border-radius:7px;background:white;padding:9px 13px}
+.filter-summary{display:flex;align-items:center;gap:14px;margin:0 0 12px;color:var(--muted);font-size:.9rem}
+.filter-summary button{padding:3px 0;background:transparent;text-decoration:underline;text-underline-offset:3px}
+.catalog-response{margin-top:16px}

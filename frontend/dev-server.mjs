@@ -3,6 +3,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createServer as createViteServer } from 'vite';
 
 const frontend = fileURLToPath(new URL('.', import.meta.url));
 const docs = fileURLToPath(new URL('../docs/', import.meta.url));
@@ -12,13 +13,10 @@ const orders = new URL(process.env.ORDER_URL || 'http://127.0.0.1:8081');
 const gateway = process.env.GATEWAY_URL ? new URL(process.env.GATEWAY_URL) : null;
 
 const mime = {
-  '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8', '.jpg': 'image/jpeg',
   '.md': 'text/markdown; charset=utf-8', '.yaml': 'text/yaml; charset=utf-8',
   '.pdf': 'application/pdf',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 };
-const publicFiles = new Set(['index.html', 'app.js', 'style.css']);
 const requestHeaders = ['accept', 'content-type', 'content-length', 'x-demo-user', 'idempotency-key', 'x-request-id'];
 const responseHeaders = ['content-type', 'location', 'retry-after', 'x-request-id'];
 
@@ -62,15 +60,10 @@ function proxy(req, res, origin, url) {
   req.pipe(upstream);
 }
 
-function staticFile(path) {
-  if (path === '/') return join(frontend, 'index.html');
-  const parts = path.slice(1).split('/').map(decodeURIComponent);
-  if (parts.some(part => !part || part === '.' || part === '..' || /[/\\:\0]/.test(part))) return null;
-  if (parts.length === 1 && publicFiles.has(parts[0])) return join(frontend, parts[0]);
-  if (parts.length !== 2) return null;
-  if (parts[0] === 'assets' && extname(parts[1]) === '.jpg') return join(frontend, ...parts);
-  if (parts[0] === 'docs' && ['.md', '.yaml', '.pdf', '.docx'].includes(extname(parts[1]))) return join(docs, parts[1]);
-  return null;
+function docFile(path) {
+  const name = decodeURIComponent(path.slice('/docs/'.length));
+  if (/[/\\:\0]/.test(name) || !Object.hasOwn(mime, extname(name))) return null;
+  return join(docs, name);
 }
 
 const server = createServer((req, res) => {
@@ -80,7 +73,11 @@ const server = createServer((req, res) => {
     url = new URL(req.url, 'http://127.0.0.1');
     const origin = apiOrigin(req.method, url.pathname);
     if (origin) return proxy(req, res, origin, url);
-    if (req.method === 'GET' || req.method === 'HEAD') file = staticFile(url.pathname);
+    if (/^\/(api|demo|internal)(\/|$)/.test(url.pathname)) {
+      return reply(res, 404, 'NOT_FOUND', '当前入口没有此路径。');
+    }
+    if (!url.pathname.startsWith('/docs/')) return vite.middlewares(req, res);
+    if (req.method === 'GET' || req.method === 'HEAD') file = docFile(url.pathname);
   } catch {
     return reply(res, 400, 'BAD_REQUEST', '请求地址格式不正确。');
   }
@@ -97,7 +94,13 @@ const server = createServer((req, res) => {
   stream.pipe(res);
 });
 
+const vite = await createViteServer({
+  root: frontend,
+  appType: 'mpa',
+  server: { middlewareMode: true, hmr: { server } }
+});
+
 server.listen(port, '127.0.0.1', () => {
-  console.log('开发联调入口 http://127.0.0.1:' + port);
+  console.log('开发联调入口 http://127.0.0.1:' + server.address().port);
   console.log(gateway ? '网关 ' + gateway.origin : '商品 ' + inventory.origin + ' · 订单 ' + orders.origin);
 });

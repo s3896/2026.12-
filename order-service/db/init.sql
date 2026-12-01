@@ -18,12 +18,15 @@ CREATE TABLE IF NOT EXISTS orders (
     cancel_reason VARCHAR(20) COLLATE utf8mb4_0900_bin NULL COMMENT '待回补或已取消时的原因',
     created_at DATETIME(3) NOT NULL COMMENT '订单创建时间，UTC',
     updated_at DATETIME(3) NOT NULL COMMENT '订单最后修改时间，UTC',
+    stock_attempts BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '扣减请求尝试次数',
+    next_stock_attempt_at DATETIME(3) NULL COMMENT '下次可尝试扣减的时间，UTC',
 
     -- 第三步：按订单号查单、阻止重复下单、查询买家列表、扫描到期待支付订单。
     PRIMARY KEY (order_id),
     UNIQUE KEY uk_orders_buyer_idempotency (buyer_id, idempotency_key),
     KEY idx_orders_buyer_created (buyer_id, created_at DESC, order_id DESC),
     KEY idx_orders_status_expires (status, expires_at, order_id),
+    KEY idx_orders_stock_recovery (status, next_stock_attempt_at, order_id),
 
     -- 第四步：约束金额、状态及关联字段。
     CONSTRAINT chk_orders_quantity CHECK (quantity > 0),
