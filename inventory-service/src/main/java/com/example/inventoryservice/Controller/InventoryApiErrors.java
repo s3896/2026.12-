@@ -22,7 +22,7 @@ public class InventoryApiErrors {
         String id = response.getHeader(TRACE_HEADER);
         if (id == null) {
             id = request.getHeader(TRACE_HEADER);
-            if (id == null || id.isBlank() || id.length() > 128) {
+            if (id == null || !id.matches("[A-Za-z0-9._-]{1,64}")) {
                 id = UUID.randomUUID().toString();
             }
             response.setHeader(TRACE_HEADER, id);

@@ -4,6 +4,8 @@ import { api, buyerHeaders, isOrder, isPage, isProduct, orderPath, validate } fr
 const views = ['shop', 'orders', 'guide'];
 const pageSize = 20;
 const alipayPath = id => orderPath(id) + '/payments/alipay';
+const needsOrderRefresh = order => order?.status === 'PENDING_RELEASE'
+  || (order?.status === 'PENDING_PAYMENT' && Date.parse(order.expiresAt) <= Date.now());
 
 function isAlipaySandboxUrl(value) {
   if (typeof value !== 'string') return false;
@@ -37,6 +39,8 @@ export function useShop() {
   const pageResult = shallowRef(null);
   const modal = shallowRef(null);
   let listVersion = 0;
+  let orderRefreshTimer;
+  let refreshingExpiredOrders = false;
   const matches = computed(() => catalogue.value?.items.filter(product =>
     (categoriesById.get(product.productId) || '其他器具') === category.value
   ) || []);
@@ -58,7 +62,7 @@ export function useShop() {
     return loadPage(1);
   }
 
-  async function loadPage(page = pages[view.value], reload = false) {
+  async function loadPage(page = pages[view.value], reload = false, silent = false) {
     const tab = view.value;
     if (tab === 'guide') return;
     pages[tab] = page;
@@ -72,7 +76,7 @@ export function useShop() {
       pageResult.value = catalogue.value.result;
       return;
     }
-    pageResult.value = null;
+    if (!silent) pageResult.value = null;
     const size = collecting ? 100 : pageSize;
     let requestPage = collecting ? 1 : page;
     const items = new Map();
@@ -86,7 +90,7 @@ export function useShop() {
         && data.size === size && data.items.every(isShop ? isProduct : isOrder),
         '响应结构与接口文档不一致，请检查分页字段和列表数据。');
       if (!result.ok) {
-        pageResult.value = result;
+        if (!silent) pageResult.value = result;
         return;
       }
       const data = result.data;
@@ -166,7 +170,7 @@ export function useShop() {
   async function startAlipayPayment() {
     const state = modal.value;
     if (state?.kind !== 'order' || state.order?.status !== 'PENDING_PAYMENT'
-      || state.busy || state.refreshing || state.paymentUrl) return;
+      || state.busy || state.refreshing || state.paymentUrl || Date.parse(state.order.expiresAt) <= Date.now()) return;
     state.busy = true;
     const result = validate(await api(alipayPath(state.id), { method: 'POST', headers: buyerHeaders }),
       data => data?.orderId === state.id && isAlipaySandboxUrl(data.paymentUrl),
@@ -179,18 +183,20 @@ export function useShop() {
     }
   }
 
-  async function refreshOrder(checkPayment = false) {
+  async function refreshOrder(checkPayment = false, silent = false) {
     const state = modal.value;
     if (state?.kind !== 'order' || state.refreshing || state.busy
       || (checkPayment && state.order?.status !== 'PENDING_PAYMENT')) return;
-    state.refreshing = checkPayment ? 'payment' : 'order';
+    state.refreshing = silent ? 'background' : checkPayment ? 'payment' : 'order';
     const path = checkPayment ? alipayPath(state.id) + '/query' : orderPath(state.id);
     const result = validate(await api(path, {
       method: checkPayment ? 'POST' : 'GET', headers: buyerHeaders
     }), data => isOrder(data) && data.orderId === state.id, '响应缺少当前订单的有效数据。');
     if (modal.value !== state) return;
     state.refreshing = false;
-    state.result = { ...result, paymentQuery: checkPayment };
+    if (!silent || (result.ok && result.data.status !== state.order.status)) {
+      state.result = { ...result, paymentQuery: checkPayment };
+    }
     if (result.ok) {
       state.order = result.data;
       if (state.order.status !== 'PENDING_PAYMENT') state.paymentUrl = null;
@@ -210,12 +216,28 @@ export function useShop() {
     window.scrollTo(0, 0);
   }
 
+  // 到期后只读商城接口，让列表和详情跟上后台状态，无需反复向支付宝查单。
+  async function refreshExpiredOrders() {
+    if (document.hidden || refreshingExpiredOrders) return;
+    refreshingExpiredOrders = true;
+    try {
+      if (needsOrderRefresh(modal.value?.order)) await refreshOrder(false, true);
+      if (view.value === 'orders' && pageData.value?.items.some(needsOrderRefresh)) {
+        await loadPage(pages.orders, false, true);
+      }
+    } finally {
+      refreshingExpiredOrders = false;
+    }
+  }
+
   onMounted(() => {
     window.addEventListener('hashchange', navigate);
+    orderRefreshTimer = setInterval(refreshExpiredOrders, 5000);
     navigate();
   });
   onUnmounted(() => {
     window.removeEventListener('hashchange', navigate);
+    clearInterval(orderRefreshTimer);
     listVersion++;
     closeDialog();
   });

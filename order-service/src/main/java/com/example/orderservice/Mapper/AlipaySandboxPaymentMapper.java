@@ -17,6 +17,12 @@ public interface AlipaySandboxPaymentMapper {
             """)
     AlipaySandboxPayment findByOrderId(@Param("orderId") String orderId);
 
+    @Select("""
+            SELECT order_id, out_trade_no, amount_cents, trade_no, paid_at
+            FROM alipay_sandbox_payments WHERE out_trade_no = #{outTradeNo}
+            """)
+    AlipaySandboxPayment findByOutTradeNo(@Param("outTradeNo") String outTradeNo);
+
     @Insert("""
             INSERT INTO alipay_sandbox_payments (order_id, out_trade_no, amount_cents, created_at)
             VALUES (#{orderId}, #{outTradeNo}, #{amountCents}, UTC_TIMESTAMP(3))

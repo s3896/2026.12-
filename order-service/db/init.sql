@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS orders (
 
     status VARCHAR(20) COLLATE utf8mb4_0900_bin NOT NULL COMMENT '订单当前状态',
     expires_at DATETIME(3) NULL COMMENT '首次进入待支付时设置的截止时间，UTC',
+    next_payment_attempt_at DATETIME(3) NULL COMMENT '下次可尝试超时关单或回补的时间，UTC',
+    inventory_error_code VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL COMMENT '库存请求需人工核对的原因',
     cancel_reason VARCHAR(20) COLLATE utf8mb4_0900_bin NULL COMMENT '待回补或已取消时的原因',
     created_at DATETIME(3) NOT NULL COMMENT '订单创建时间，UTC',
     updated_at DATETIME(3) NOT NULL COMMENT '订单最后修改时间，UTC',
@@ -26,6 +28,7 @@ CREATE TABLE IF NOT EXISTS orders (
     UNIQUE KEY uk_orders_buyer_idempotency (buyer_id, idempotency_key),
     KEY idx_orders_buyer_created (buyer_id, created_at DESC, order_id DESC),
     KEY idx_orders_status_expires (status, expires_at, order_id),
+    KEY idx_orders_payment_attempt (status, next_payment_attempt_at, expires_at, order_id),
     KEY idx_orders_stock_recovery (status, next_stock_attempt_at, order_id),
 
     -- 第四步：约束金额、状态及关联字段。

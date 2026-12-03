@@ -18,9 +18,9 @@ public interface InventoryOperationMapper {
 
     @Update("""
             UPDATE inventory_operations SET result = #{result}
-            WHERE order_id = #{orderId} AND operation = 'DEDUCT'
+            WHERE order_id = #{orderId} AND operation = 'DEDUCT' AND result = 'PENDING'
             """)
-    void completeDeduction(@Param("orderId") String orderId, @Param("result") String result);
+    int completeDeduction(@Param("orderId") String orderId, @Param("result") String result);
 
     @Select("""
             SELECT product_id, quantity, result

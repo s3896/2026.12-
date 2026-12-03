@@ -33,7 +33,9 @@ public class InventoryDeductionService {
                 operations.insertDeduction(orderId, productId, quantity);
                 Outcome outcome = products.deductAvailableStock(productId, quantity) == 1
                         ? Outcome.DEDUCTED : Outcome.OUT_OF_STOCK;
-                operations.completeDeduction(orderId, outcome.name());
+                if (operations.completeDeduction(orderId, outcome.name()) != 1) {
+                    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "暂未确认库存扣减结果");
+                }
                 return outcome;
             });
         } catch (DuplicateKeyException e) {

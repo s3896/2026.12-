@@ -1,13 +1,13 @@
 openapi: 3.0.3
 info:
   title: 电商订单系统接口契约
-  version: 0.3.0
-  description: 商品、订单、扣库存及支付宝沙箱接口已实现。启用沙箱配置后，订单服务提供发起支付与主动查单。库存回补、超时关单、异步支付通知及 C 网关运维属于后续规划。
+  version: 0.3.2
+  description: 商品、订单、扣库存及支付宝沙箱接口已实现。启用沙箱配置后，订单服务提供发起支付与主动查单。支持超时关单、库存回补和可选的支付宝沙箱异步通知。C 网关运维按后续规划。
 servers:
   - url: 'http://127.0.0.1:4173'
     description: 本机 Vue 开发入口，商品请求转到 8083，订单和支付请求转到 8081
-  - url: 'http://localhost:8088'
-    description: 拟建 C 网关的本地地址
+  - url: 'http://127.0.0.1:8088'
+    description: 本机 Nginx 临时网关。P03 网关接入后沿用此入口
 tags:
   - name: 商品
   - name: 订单
@@ -283,10 +283,36 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/AlipayQueryConflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          description: 支付服务内部处理异常（PAYMENT_INTERNAL_ERROR）。
         '502':
           $ref: '#/components/responses/AlipayQueryFailure'
         '503':
           $ref: '#/components/responses/PaymentStorageFailure'
+  /api/payments/alipay/notify:
+    post:
+      tags: [支付]
+      operationId: receiveAlipaySandboxNotification
+      summary: 接收支付宝沙箱服务端通知
+      description: 网关将公网 HTTPS 通知地址转到订单服务。使用 RSA2 验签并核对应用、卖家、交易和金额。无需演示用户请求头。
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [sign, sign_type, app_id, seller_id, out_trade_no, trade_no, trade_status, total_amount]
+              additionalProperties: {type: string}
+      responses:
+        '200':
+          description: 已处理返回 success，验签或业务核对失败返回 failure。
+          content:
+            text/plain:
+              schema: {type: string, enum: [success, failure]}
+        '500':
+          description: 持久化或处理失败，支付宝可重新投递。
   /internal/inventory/deductions:
     servers:
       - url: 'http://inventory-service:8083'
@@ -295,6 +321,8 @@ paths:
       tags:
         - 内部库存
       operationId: deductInventory
+      security:
+        - InventoryCaller: []
       summary: 幂等扣减库存
       description: '先插入唯一流水 (order_id, operation)，再条件扣减并保存结果，同一事务提交。库存不足也提交原拒绝结果。重复键仅在新事务读取原结果并核参。'
       parameters:
@@ -317,10 +345,12 @@ paths:
                 $ref: '#/components/schemas/InventoryReceipt'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/InventoryUnauthorized'
         '409':
           $ref: '#/components/responses/Conflict'
         '503':
-          $ref: '#/components/responses/Unavailable'
+          $ref: '#/components/responses/InventoryUnavailable'
   /internal/inventory/releases:
     servers:
       - url: 'http://inventory-service:8083'
@@ -329,8 +359,10 @@ paths:
       tags:
         - 内部库存
       operationId: releaseInventory
-      summary: 按扣减流水回补库存（规划）
-      description: 规划接口，当前库存服务尚未提供。目标为先插入唯一回补流水，核对原成功扣减、商品和数量，再在同一事务回补。重复键回查原结果；无原成功扣减时回滚本次回补。
+      security:
+        - InventoryCaller: []
+      summary: 按扣减流水回补库存
+      description: 先插入唯一回补流水，核对原成功扣减、商品和数量，再在同一事务回补。重复键回查原结果；无原成功扣减时回滚本次回补。
       parameters:
         - $ref: '#/components/parameters/Trace'
       requestBody:
@@ -351,10 +383,12 @@ paths:
                 $ref: '#/components/schemas/InventoryReceipt'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/InventoryUnauthorized'
         '409':
           $ref: '#/components/responses/Conflict'
         '503':
-          $ref: '#/components/responses/Unavailable'
+          $ref: '#/components/responses/InventoryUnavailable'
   /actuator/health/readiness:
     servers:
       - url: 'http://order-a:8081'
@@ -466,6 +500,12 @@ paths:
                 type: string
                 description: Prometheus 文本格式
 components:
+  securitySchemes:
+    InventoryCaller:
+      type: apiKey
+      in: header
+      name: X-Inventory-Token
+      description: 订单与库存服务使用同一个 INVENTORY_INTERNAL_TOKEN，仅用于服务间调用。
   headers:
     RequestId:
       description: 本次 HTTP 请求的链路标识。
@@ -476,11 +516,12 @@ components:
       name: X-Request-ID
       in: header
       required: false
-      description: 可选的链路标识。缺失时由网关生成，与业务幂等键独立。
+      description: 可选的链路标识。订单服务接受 1 至 64 位 ASCII 字母、数字、点、下划线和连字符，其余值重新生成。
       schema:
         type: string
         minLength: 1
-        maxLength: 128
+        maxLength: 64
+        pattern: '^[A-Za-z0-9._-]+$'
     Buyer:
       name: X-Demo-User
       in: header
@@ -554,7 +595,7 @@ components:
         - PENDING_RELEASE
         - CANCELLED
         - REJECTED
-      description: 当前订单可处于 PENDING_STOCK、PENDING_PAYMENT、PAID 或 REJECTED。PENDING_RELEASE 和 CANCELLED 供后续关单与回补流程使用。
+      description: 订单状态包括 PENDING_STOCK、PENDING_PAYMENT、PAID、REJECTED、PENDING_RELEASE、CANCELLED。超时未付款的订单确认回补后进入 CANCELLED。
     Product:
       type: object
       required:
@@ -694,7 +735,7 @@ components:
             - PAYMENT_FAILED
             - PAYMENT_TIMEOUT
             - null
-          description: 当前支付流程返回 null。规划中的关单、回补流程填入取消原因。
+          description: 正常支付时为空，超时待回补和已取消时为 PAYMENT_TIMEOUT。
     OrderPage:
       type: object
       required:
@@ -848,7 +889,25 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Conflict:
-      description: 下单/库存操作冲突，包括 IDEMPOTENCY_CONFLICT、OUT_OF_STOCK、INVENTORY_CONFLICT，规划的库存回补另有 NO_DEDUCTION。
+      description: 下单/库存操作冲突，包括 IDEMPOTENCY_CONFLICT、OUT_OF_STOCK、INVENTORY_CONFLICT，库存回补另有 NO_DEDUCTION。
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InventoryUnauthorized:
+      description: 缺少库存服务凭证或凭证不匹配（INVENTORY_CALLER_UNAUTHORIZED）。
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InventoryUnavailable:
+      description: 库存操作结果暂未确认（SERVICE_UNAVAILABLE）或服务端缺少有效凭证配置（INVENTORY_AUTH_UNAVAILABLE）。
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestId'
@@ -857,7 +916,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     RateLimited:
-      description: 入口限流（RATE_LIMITED）。客户端适当退避并保留幂等键。
+      description: 入口限流（RATE_LIMITED），主动查单的本机额度耗尽时返回 PAYMENT_QUERY_LIMIT。客户端适当退避并保留幂等键。
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestId'

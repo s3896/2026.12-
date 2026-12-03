@@ -14,23 +14,33 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.server.ResponseStatusException;
 
-/** 订单服务访问商品库存服务的 HTTP 客户端，负责查商品和提交扣减请求。 */
+/** 订单服务访问商品库存服务的 HTTP 客户端，负责查商品、扣减和回补库存。 */
 @Component
 public class InventoryClient {
-    /** UNKNOWN 表示结果待确认，订单服务应保留待扣库存状态并重试。 */
-    public enum StockResult { DEDUCTED, OUT_OF_STOCK, UNKNOWN }
+    public enum StockResult {
+        DEDUCTED, RELEASED, OUT_OF_STOCK, UNKNOWN,
+        NO_DEDUCTION, INVENTORY_CONFLICT, VALIDATION_ERROR;
+
+        public boolean needsReview() {
+            return this == NO_DEDUCTION || this == INVENTORY_CONFLICT || this == VALIDATION_ERROR;
+        }
+    }
 
     private static final Logger log = LoggerFactory.getLogger(InventoryClient.class);
     private final RestClient restClient;
+    private final String token;
 
     // 两个接口共用从配置读取的服务地址和同一个 RestClient。
-    public InventoryClient(@Value("${inventory.base-url}") String baseUrl) {
+    public InventoryClient(RestClient.Builder builder, @Value("${inventory.base-url}") String baseUrl,
+                           @Value("${inventory.internal.token}") String token) {
         var factory = new SimpleClientHttpRequestFactory();
         // 毫秒。建立连接最多等 1 秒，读取响应的等待上限为 2 秒。
         factory.setConnectTimeout(1000);
         factory.setReadTimeout(2000);
 
-        this.restClient = RestClient.builder()
+        this.token = token;
+        // 使用 Spring Boot 提供的 Builder，让库存请求继承当前链路并记录客户端耗时。
+        this.restClient = builder
                 .baseUrl(baseUrl)
                 .requestFactory(factory)
                 .build();
@@ -63,42 +73,76 @@ public class InventoryClient {
 
     /** 使用已入库的订单发起扣减。重试时沿用原订单号、商品编号和件数。 */
     public StockResult deduct(Order order, String requestId) {
+        return submit("/internal/inventory/deductions", StockResult.DEDUCTED, order, requestId);
+    }
+
+    /** 回补沿用原扣减参数。只有合法的 RELEASED 回执才允许取消订单。 */
+    public StockResult release(Order order, String requestId) {
+        return submit("/internal/inventory/releases", StockResult.RELEASED, order, requestId);
+    }
+
+    private StockResult submit(String path, StockResult expected, Order order, String requestId) {
         var command = new StockCommand(order.getOrderId(), order.getProductId(), order.getQuantity());
         try {
             StockReceipt receipt = restClient.post()
-                    .uri("/internal/inventory/deductions")
+                    .uri(path)
+                    .header("X-Inventory-Token", token)
                     .header("X-Request-ID", requestId)
                     .body(command)
                     .retrieve()
                     .body(StockReceipt.class);
-            // 回执的操作类型、订单号、商品编号和件数都对上，才能确认扣减成功。
-            if (receipt != null && "DEDUCTED".equals(receipt.operation())
-                    && command.orderId().equals(receipt.orderId())
-                    && command.productId().equals(receipt.productId())
-                    && command.quantity().equals(receipt.quantity())) {
-                return StockResult.DEDUCTED;
+            if (matchesReceipt(command, receipt, expected.name())) {
+                return expected;
             }
-            log.warn("库存扣减回执无效 orderId={} requestId={}", command.orderId(), requestId);
-        } catch (HttpClientErrorException.Conflict e) {
-            // 409 还可能表示操作冲突，只有业务错误码 OUT_OF_STOCK 表示库存不足。
-            try {
-                StockError error = e.getResponseBodyAs(StockError.class);
-                if (error != null && "OUT_OF_STOCK".equals(error.code())) {
-                    return StockResult.OUT_OF_STOCK;
-                }
-            } catch (RuntimeException invalidErrorBody) {
-                log.warn("无法解析库存冲突响应 orderId={} requestId={}", command.orderId(), requestId);
+            log.warn("库存回执无效 orderId={} operation={} requestId={}", command.orderId(), expected, requestId);
+        } catch (HttpClientErrorException e) {
+            StockResult rejection = readRejection(e, expected);
+            if (rejection != StockResult.UNKNOWN) {
+                return rejection;
             }
-            log.warn("库存服务报告操作冲突 orderId={} requestId={}", command.orderId(), requestId);
+            log.warn("库存接口拒绝请求 orderId={} operation={} requestId={} status={}",
+                    command.orderId(), expected, requestId, e.getStatusCode().value());
         } catch (RestClientException e) {
-            log.warn("库存扣减结果未知 orderId={} requestId={} error={}",
-                    command.orderId(), requestId, e.getClass().getSimpleName());
+            // 网络、配置或存储故障恢复后，沿同一个订单号重试。
+            log.warn("库存结果未知 orderId={} operation={} requestId={} error={}",
+                    command.orderId(), expected, requestId, e.getClass().getSimpleName());
         }
-        // 连接失败、超时或收到无法确认的回执时，由订单侧保留状态并安排重试。
         return StockResult.UNKNOWN;
     }
 
-    // 扣减命令用于发送请求体，回执和错误对象用于解析库存服务响应。
+    private StockResult readRejection(HttpClientErrorException exception, StockResult expected) {
+        int status = exception.getStatusCode().value();
+        if (status != 400 && status != 409) {
+            return StockResult.UNKNOWN;
+        }
+        StockError error;
+        try {
+            error = exception.getResponseBodyAs(StockError.class);
+        } catch (RestClientException | IllegalStateException e) {
+            return StockResult.UNKNOWN;
+        }
+        if (error == null || error.code() == null) {
+            return StockResult.UNKNOWN;
+        }
+        if (status == 400) {
+            return "VALIDATION_ERROR".equals(error.code()) ? StockResult.VALIDATION_ERROR : StockResult.UNKNOWN;
+        }
+        return switch (error.code()) {
+            case "OUT_OF_STOCK" -> expected == StockResult.DEDUCTED ? StockResult.OUT_OF_STOCK : StockResult.UNKNOWN;
+            case "NO_DEDUCTION" -> expected == StockResult.RELEASED ? StockResult.NO_DEDUCTION : StockResult.UNKNOWN;
+            case "INVENTORY_CONFLICT" -> StockResult.INVENTORY_CONFLICT;
+            default -> StockResult.UNKNOWN;
+        };
+    }
+
+    private static boolean matchesReceipt(StockCommand command, StockReceipt receipt, String operation) {
+        return receipt != null && operation.equals(receipt.operation())
+                && command.orderId().equals(receipt.orderId())
+                && command.productId().equals(receipt.productId())
+                && command.quantity().equals(receipt.quantity());
+    }
+
+    // 扣减和回补共用命令及回执格式。
     private record StockCommand(String orderId, String productId, Integer quantity) {}
 
     private record StockReceipt(String orderId, String productId, Integer quantity, String operation) {}

@@ -29,7 +29,7 @@ public class OrderApiErrors {
         if (id == null) {
             // 优先接收调用方传来的编号，再为缺失或不合规的编号生成 UUID。
             id = request.getHeader(TRACE_HEADER);
-            if (id == null || id.isBlank() || id.length() > 128) {
+            if (id == null || !id.matches("[A-Za-z0-9._-]{1,64}")) {
                 id = UUID.randomUUID().toString();
             }
             response.setHeader(TRACE_HEADER, id);
@@ -52,8 +52,20 @@ public class OrderApiErrors {
         if (e instanceof AlipaySandboxException paymentError) {
             code = paymentError.code();
         }
+        if (e.getStatusCode().value() == 429) {
+            response.setHeader("Retry-After", "4");
+        }
         return ResponseEntity.status(e.getStatusCode())
                 .body(new ErrorBody(code, e.getReason(), requestId(request, response)));
+    }
+
+    @ExceptionHandler(org.springframework.beans.factory.BeanCreationException.class)
+    public ResponseEntity<ErrorBody> paymentConfigError(org.springframework.beans.factory.BeanCreationException e,
+                                                        HttpServletRequest request, HttpServletResponse response) {
+        String id = requestId(request, response);
+        log.error("支付组件初始化失败 requestId={} cause={}", id, e.getMostSpecificCause().getClass().getName());
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(new ErrorBody("PAYMENT_CONFIG_ERROR", "沙箱支付配置不可用，请检查订单服务配置", id));
     }
 
     // 请求体解析发生在 Controller 方法执行前，解析失败时由这里统一返回 400。

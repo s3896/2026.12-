@@ -15,9 +15,19 @@ function resetFilters() {
   setFilters('', '全部');
 }
 const dialog = ref(null);
+const paymentExpired = ref(false);
+// 打开详情时计算一次，到达截止时间时更新按钮。离开弹窗会清除计时器。
+watch(() => modal.value?.order?.expiresAt, (value, previous, onCleanup) => {
+  const remaining = Date.parse(value) - Date.now();
+  paymentExpired.value = remaining <= 0;
+  if (remaining > 0) {
+    const timer = setTimeout(() => { paymentExpired.value = true; }, remaining);
+    onCleanup(() => clearTimeout(timer));
+  }
+}, { immediate: true });
 const labels = {
   PENDING_STOCK: '待扣库存', PENDING_PAYMENT: '待支付', PAID: '已支付',
-  PENDING_RELEASE: '待回补', CANCELLED: '已取消', REJECTED: '库存不足'
+  PENDING_RELEASE: '待回补', CANCELLED: '交易已取消', REJECTED: '库存不足'
 };
 const statusClasses = { PAID: 'paid', REJECTED: 'rejected', CANCELLED: 'cancelled' };
 const label = status => Object.hasOwn(labels, status) ? labels[status] : status;
@@ -28,6 +38,8 @@ const time = value => value ? new Date(value).toLocaleString('zh-CN', { hour12: 
 
 function paymentQueryMessage(result) {
   if (!result.ok) {
+    if (result.status === 429 || result.data?.code === 'PAYMENT_QUERY_LIMIT') return '查询较频繁，请稍等几秒再查。';
+    if (result.data?.code === 'PAYMENT_NOT_STARTED' && paymentExpired.value) return '付款期限已过，订单等待超时处理。';
     if (result.data?.code === 'PAYMENT_NOT_STARTED') return '请先发起支付宝沙箱支付，完成付款后再查询。';
     if (result.data?.code === 'PAYMENT_CLOSED') return '这笔支付宝沙箱交易已关闭。';
     if (result.data?.code === 'PAYMENT_CONFLICT') return '支付记录需要核对，请展开接口详情查看请求 ID。';
@@ -195,7 +207,7 @@ watch(modal, state => {
               <dt>订单金额</dt><dd>{{ price(modal.order.amountCents) }}</dd>
               <dt>创建时间</dt><dd>{{ time(modal.order.createdAt) }}</dd>
               <dt>支付截止</dt><dd>{{ time(modal.order.expiresAt) }}</dd>
-              <dt>取消原因</dt><dd>{{ modal.order.cancelReason || '—' }}</dd>
+              <dt>取消原因</dt><dd>{{ modal.order.cancelReason === 'PAYMENT_TIMEOUT' ? '超时未付款' : modal.order.cancelReason || '—' }}</dd>
             </dl>
           </template>
           <p v-if="modal.refreshing === 'payment'" class="note" role="status">正在向支付宝查询支付结果…</p>
@@ -206,12 +218,13 @@ watch(modal, state => {
           <ApiResult v-else-if="modal.result" :key="modal.result.method + modal.result.path" :result="modal.result" />
           <p v-else role="status">正在查询…</p>
           <template v-if="modal.order">
-            <p v-if="modal.paymentUrl && !modal.result?.paymentQuery && modal.refreshing !== 'payment'" class="note">
+            <p v-if="modal.paymentUrl && !paymentExpired && !modal.result?.paymentQuery && modal.refreshing !== 'payment'" class="note">
               在新标签页完成沙箱付款后，回到这里查询结果。
             </p>
             <div class="actions">
               <template v-if="modal.order.status === 'PENDING_PAYMENT'">
-                <a v-if="modal.paymentUrl" class="primary" :href="modal.paymentUrl" target="_blank"
+                <span v-if="paymentExpired" class="note">付款已截止，等待核对订单。</span>
+                <a v-else-if="modal.paymentUrl" class="primary" :href="modal.paymentUrl" target="_blank"
                   rel="noopener noreferrer">打开沙箱收银台</a>
                 <button v-else class="primary" type="button" :disabled="modal.busy || modal.refreshing" @click="startAlipayPayment">
                   {{ modal.busy ? '正在创建支付…' : '支付宝沙箱支付' }}
