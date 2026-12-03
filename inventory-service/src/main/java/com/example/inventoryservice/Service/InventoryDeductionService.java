@@ -13,6 +13,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class InventoryDeductionService {
     public enum Outcome { DEDUCTED, OUT_OF_STOCK }
+    public enum ReleaseOutcome { RELEASED, NO_DEDUCTION }
 
     private final InventoryOperationMapper operations;
     private final ProductMapper products;
@@ -41,14 +42,55 @@ public class InventoryDeductionService {
         }
     }
 
+    public ReleaseOutcome release(String orderId, String productId, int quantity) {
+        try {
+            return transactions.execute(status -> {
+                // 先占用回补流水，再核对同一订单的原扣减。
+                operations.insertRelease(orderId, productId, quantity);
+                var deduction = operations.findDeduction(orderId);
+                if (deduction != null) {
+                    verifySameCommand(deduction, productId, quantity);
+                }
+                if (deduction == null || !Outcome.DEDUCTED.name().equals(deduction.result())) {
+                    // 即使正常返回业务结果，也要撤销本次写入的 PENDING 流水。
+                    status.setRollbackOnly();
+                    return ReleaseOutcome.NO_DEDUCTION;
+                }
+
+                // 加库存和确认流水在同一事务内，任一步失败都一起回滚。
+                if (products.releaseAvailableStock(productId, quantity) != 1
+                        || operations.completeRelease(orderId) != 1) {
+                    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "暂未确认库存回补结果");
+                }
+                return ReleaseOutcome.RELEASED;
+            });
+        } catch (DuplicateKeyException e) {
+            // 重复插入的事务已经回滚，新开事务读取已提交结果，避免再次加库存。
+            return transactions.execute(status -> replayRelease(orderId, productId, quantity));
+        }
+    }
+
     private Outcome replay(String orderId, String productId, int quantity) {
         var saved = operations.findDeduction(orderId);
         if (saved == null) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "暂未读到库存操作结果");
         }
+        verifySameCommand(saved, productId, quantity);
+        return Outcome.valueOf(saved.result());
+    }
+
+    private ReleaseOutcome replayRelease(String orderId, String productId, int quantity) {
+        var saved = operations.findRelease(orderId);
+        if (saved == null || !ReleaseOutcome.RELEASED.name().equals(saved.result())) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "暂未读到库存回补结果");
+        }
+        verifySameCommand(saved, productId, quantity);
+        return ReleaseOutcome.RELEASED;
+    }
+
+    private void verifySameCommand(InventoryOperationMapper.OperationRecord saved, String productId, int quantity) {
         if (!productId.equals(saved.productId()) || quantity != saved.quantity()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "同一个订单号对应不同的商品或件数");
         }
-        return Outcome.valueOf(saved.result());
     }
 }

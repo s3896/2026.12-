@@ -5,16 +5,20 @@ import com.example.orderservice.client.InventoryClient;
 import com.example.orderservice.pojo.CreateOrderRequest;
 import com.example.orderservice.pojo.CreateOrderResult;
 import com.example.orderservice.pojo.Order;
+import com.example.orderservice.pojo.PageResult;
 import com.example.orderservice.pojo.ProductSnapshot;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -94,7 +98,7 @@ public class OrderService {
         }
         return new CreateOrderResult(stockReservationService.process(order, requestId), true);
     }
-
+//查询订单详情
     public Order getOrder(String buyerId, String orderId) {
         validateBuyer(buyerId);
         if (!validText(orderId, 128)) {
@@ -107,6 +111,20 @@ public class OrderService {
         return order;
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageResult<Order> listOrders(String buyerId, int page, int size) {
+        validateBuyer(buyerId);
+        if (page < 1 || size < 1 || size > 100 || (long) page * size > 10_000) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "分页参数不合法");
+        }
+
+        // 先跳过前面几页，再取当前页。总数与列表按同一个买家查询。
+        int offset = (page - 1) * size;
+        long total = orderMapper.countByBuyer(buyerId);
+        List<Order> items = orderMapper.findPageByBuyer(buyerId, size, offset);
+        return new PageResult<>(items, page, size, total);
+    }
+
     private void validateBuyer(String buyerId) {
         if (buyerId == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "缺少 X-Demo-User 请求头");
@@ -115,7 +133,7 @@ public class OrderService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "买家标识格式不正确");
         }
     }
-
+//  处理重复下单请求的方法
     private CreateOrderResult replay(Order order, CreateOrderRequest request) {
         boolean sameProduct = request.productId().equals(order.getProductId());
         boolean sameQuantity = request.quantity().equals(order.getQuantity());

@@ -27,7 +27,28 @@ public interface InventoryOperationMapper {
             FROM inventory_operations
             WHERE order_id = #{orderId} AND operation = 'DEDUCT'
             """)
-    Deduction findDeduction(@Param("orderId") String orderId);
+    OperationRecord findDeduction(@Param("orderId") String orderId);
 
-    record Deduction(String productId, int quantity, String result) {}
+    // 同一个订单只允许插入一条 RELEASE 流水，数据库主键负责拦住并发重试。
+    @Insert("""
+            INSERT INTO inventory_operations (order_id, operation, product_id, quantity, result)
+            VALUES (#{orderId}, 'RELEASE', #{productId}, #{quantity}, 'PENDING')
+            """)
+    void insertRelease(@Param("orderId") String orderId, @Param("productId") String productId,
+                       @Param("quantity") int quantity);
+
+    @Update("""
+            UPDATE inventory_operations SET result = 'RELEASED'
+            WHERE order_id = #{orderId} AND operation = 'RELEASE' AND result = 'PENDING'
+            """)
+    int completeRelease(@Param("orderId") String orderId);
+
+    @Select("""
+            SELECT product_id, quantity, result
+            FROM inventory_operations
+            WHERE order_id = #{orderId} AND operation = 'RELEASE'
+            """)
+    OperationRecord findRelease(@Param("orderId") String orderId);
+
+    record OperationRecord(String productId, int quantity, String result) {}
 }

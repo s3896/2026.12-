@@ -28,7 +28,8 @@ function reply(res, status, code, message) {
 function apiOrigin(method, path) {
   if (method === 'GET' && /^\/api\/products(?:\/[^/]+)?$/.test(path)) return gateway || inventory;
   if (method === 'GET' && /^\/api\/orders(?:\/[^/]+)?$/.test(path)) return gateway || orders;
-  if (method === 'POST' && (path === '/api/orders' || path === '/demo/payments')) return gateway || orders;
+  if (method === 'POST' && (path === '/api/orders' || path === '/demo/payments'
+    || /^\/api\/orders\/[^/]+\/payments\/alipay(?:\/query)?$/.test(path))) return gateway || orders;
   return null;
 }
 

@@ -26,11 +26,7 @@ public class InventoryDeductionController {
     public ResponseEntity<?> deduct(@RequestBody Command command, HttpServletRequest request,
                                     HttpServletResponse response) {
         String requestId = InventoryApiErrors.requestId(request, response);
-        if (!validOrderId(command.orderId()) || command.productId().isBlank()
-                || command.productId().codePointCount(0, command.productId().length()) > 128
-                || command.quantity() < 1) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "订单号、商品编号或件数不合法");
-        }
+        validateCommand(command);
 
         var outcome = service.deduct(command.orderId(), command.productId(), command.quantity());
         if (outcome == InventoryDeductionService.Outcome.OUT_OF_STOCK) {
@@ -39,6 +35,30 @@ public class InventoryDeductionController {
         }
         return ResponseEntity.ok(
                 new Receipt(command.orderId(), command.productId(), command.quantity(), outcome.name()));
+    }
+
+    @PostMapping("/internal/inventory/releases")
+    public ResponseEntity<?> release(@RequestBody Command command, HttpServletRequest request,
+                                     HttpServletResponse response) {
+        String requestId = InventoryApiErrors.requestId(request, response);
+        validateCommand(command);
+
+        var outcome = service.release(command.orderId(), command.productId(), command.quantity());
+        if (outcome == InventoryDeductionService.ReleaseOutcome.NO_DEDUCTION) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(new InventoryApiErrors.ErrorBody("NO_DEDUCTION", "没有成功的原扣减流水", requestId));
+        }
+        return ResponseEntity.ok(
+                new Receipt(command.orderId(), command.productId(), command.quantity(), outcome.name()));
+    }
+
+    // 扣减和回补使用同一套请求字段和校验规则。
+    private void validateCommand(Command command) {
+        if (!validOrderId(command.orderId()) || command.productId().isBlank()
+                || command.productId().codePointCount(0, command.productId().length()) > 128
+                || command.quantity() < 1) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "订单号、商品编号或件数不合法");
+        }
     }
 
     private boolean validOrderId(String value) {

@@ -7,7 +7,7 @@ import { categories, useShop } from './useShop.js';
 
 const {
   view, pageResult, pageData, isLastPage, modal, loadPage, openProduct, openOrder, closeDialog,
-  submitOrder, pay, refreshOrder, showOrders, category, filtered, setFilters
+  submitOrder, startAlipayPayment, refreshOrder, showOrders, category, filtered, setFilters
 } = useShop();
 const searchText = ref('');
 function resetFilters() {
@@ -25,6 +25,18 @@ const badgeClass = status => Object.hasOwn(statusClasses, status) ? statusClasse
 const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 const price = cents => currency.format(Number(cents) / 100);
 const time = value => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—';
+
+function paymentQueryMessage(result) {
+  if (!result.ok) {
+    if (result.data?.code === 'PAYMENT_NOT_STARTED') return '请先发起支付宝沙箱支付，完成付款后再查询。';
+    if (result.data?.code === 'PAYMENT_CLOSED') return '这笔支付宝沙箱交易已关闭。';
+    if (result.data?.code === 'PAYMENT_CONFLICT') return '支付记录需要核对，请展开接口详情查看请求 ID。';
+    return '暂时无法确认支付结果，请稍后再查询。';
+  }
+  if (result.data.status === 'PAID') return '已确认支付成功。';
+  if (result.data.status === 'PENDING_PAYMENT') return '支付宝暂未确认到账，完成付款后可再次查询。';
+  return '当前订单状态为「' + label(result.data.status) + '」。';
+}
 
 watch(modal, state => {
   if (state && !dialog.value.open) dialog.value.showModal();
@@ -186,14 +198,27 @@ watch(modal, state => {
               <dt>取消原因</dt><dd>{{ modal.order.cancelReason || '—' }}</dd>
             </dl>
           </template>
-          <p v-if="!modal.results" role="status">正在查询…</p>
-          <ApiResult v-for="result in modal.results" :key="result.method + result.path" :result="result" />
+          <p v-if="modal.refreshing === 'payment'" class="note" role="status">正在向支付宝查询支付结果…</p>
+          <template v-else-if="modal.result?.paymentQuery">
+            <p class="note" :role="modal.result.ok ? 'status' : 'alert'">{{ paymentQueryMessage(modal.result) }}</p>
+            <ApiResult :result="modal.result" collapsible />
+          </template>
+          <ApiResult v-else-if="modal.result" :key="modal.result.method + modal.result.path" :result="modal.result" />
+          <p v-else role="status">正在查询…</p>
           <template v-if="modal.order">
-            <p v-if="modal.pendingPayment">后端已受理支付，等待订单状态确认。</p>
+            <p v-if="modal.paymentUrl && !modal.result?.paymentQuery && modal.refreshing !== 'payment'" class="note">
+              在新标签页完成沙箱付款后，回到这里查询结果。
+            </p>
             <div class="actions">
-              <template v-if="modal.order.status === 'PENDING_PAYMENT' && !modal.pendingPayment">
-                <button class="primary" :disabled="modal.busy || modal.refreshing" @click="pay('SUCCESS')">{{ modal.busy && modal.sendingOutcome === 'SUCCESS' ? '提交中…' : '测试支付成功' }}</button>
-                <button class="danger" :disabled="modal.busy || modal.refreshing" @click="pay('FAILED')">{{ modal.busy && modal.sendingOutcome === 'FAILED' ? '提交中…' : '测试支付失败' }}</button>
+              <template v-if="modal.order.status === 'PENDING_PAYMENT'">
+                <a v-if="modal.paymentUrl" class="primary" :href="modal.paymentUrl" target="_blank"
+                  rel="noopener noreferrer">打开沙箱收银台</a>
+                <button v-else class="primary" type="button" :disabled="modal.busy || modal.refreshing" @click="startAlipayPayment">
+                  {{ modal.busy ? '正在创建支付…' : '支付宝沙箱支付' }}
+                </button>
+                <button class="secondary" type="button" :disabled="modal.busy || modal.refreshing" @click="refreshOrder(true)">
+                  查询支付结果
+                </button>
               </template>
               <button class="secondary" :disabled="modal.busy || modal.refreshing" @click="refreshOrder()">刷新订单</button>
               <button class="secondary" @click="showOrders">查看我的订单</button>

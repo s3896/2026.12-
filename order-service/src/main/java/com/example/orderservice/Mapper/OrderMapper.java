@@ -7,6 +7,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Mapper
@@ -31,6 +32,31 @@ public interface OrderMapper {
 
     @Select(SELECT_ORDER + "WHERE order_id = #{orderId} AND buyer_id = #{buyerId}")
     Order findByIdAndBuyer(@Param("orderId") String orderId, @Param("buyerId") String buyerId);
+
+    @Select(SELECT_ORDER + "WHERE order_id = #{orderId} AND buyer_id = #{buyerId} FOR UPDATE")
+    Order findByIdAndBuyerForUpdate(@Param("orderId") String orderId, @Param("buyerId") String buyerId);
+
+    @Select("SELECT UTC_TIMESTAMP(3)")
+    LocalDateTime databaseUtcNow();
+
+    @Update("""
+            UPDATE orders
+            SET status = 'PAID', updated_at = UTC_TIMESTAMP(3)
+            WHERE order_id = #{orderId} AND status = 'PENDING_PAYMENT'
+            """)
+    int markPaid(@Param("orderId") String orderId);
+
+
+    @Select("SELECT COUNT(*) FROM orders WHERE buyer_id = #{buyerId}")
+    long countByBuyer(@Param("buyerId") String buyerId);
+
+    @Select(SELECT_ORDER + """
+            WHERE buyer_id = #{buyerId}
+            ORDER BY created_at DESC, order_id DESC
+            LIMIT #{size} OFFSET #{offset}
+            """)
+    List<Order> findPageByBuyer(@Param("buyerId") String buyerId, @Param("size") int size,
+                               @Param("offset") int offset);
 
     @Select(SELECT_ORDER + """
             WHERE status = 'PENDING_STOCK'

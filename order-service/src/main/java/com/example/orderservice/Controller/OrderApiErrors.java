@@ -1,5 +1,6 @@
 package com.example.orderservice.Controller;
 
+import com.example.orderservice.Service.AlipaySandboxException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -8,20 +9,25 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.transaction.TransactionException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.UUID;
-
-@RestControllerAdvice(assignableTypes = OrderController.class)
+//这个类的工作是把订单接口遇到的异常转换成前端能看懂的 HTTP 响应
+/** 将订单和支付接口的异常转换为统一的 JSON 响应。 */
+@RestControllerAdvice(assignableTypes = {OrderController.class, AlipaySandboxController.class})
 public class OrderApiErrors {
     private static final Logger log = LoggerFactory.getLogger(OrderApiErrors.class);
     private static final String TRACE_HEADER = "X-Request-ID";
-
+//给给当前 HTTP 请求确定一个 requestId，并保证后面再调用时还能拿到同一个值
     static String requestId(HttpServletRequest request, HttpServletResponse response) {
+        // Controller 可能已经分配过编号，异常处理时沿用响应头中的同一个值。
         String id = response.getHeader(TRACE_HEADER);
         if (id == null) {
+            // 优先接收调用方传来的编号，再为缺失或不合规的编号生成 UUID。
             id = request.getHeader(TRACE_HEADER);
             if (id == null || id.isBlank() || id.length() > 128) {
                 id = UUID.randomUUID().toString();
@@ -31,6 +37,7 @@ public class OrderApiErrors {
         return id;
     }
 
+    // 业务代码用异常指定 HTTP 状态，这里再补上前端可以判断的业务错误码。
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<ErrorBody> applicationError(ResponseStatusException e, HttpServletRequest request,
                                                        HttpServletResponse response) {
@@ -42,18 +49,29 @@ public class OrderApiErrors {
             case 502 -> "BAD_GATEWAY";
             default -> "SERVICE_UNAVAILABLE";
         };
+        if (e instanceof AlipaySandboxException paymentError) {
+            code = paymentError.code();
+        }
         return ResponseEntity.status(e.getStatusCode())
                 .body(new ErrorBody(code, e.getReason(), requestId(request, response)));
     }
 
+    // 请求体解析发生在 Controller 方法执行前，解析失败时由这里统一返回 400。
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ErrorBody> invalidBody(HttpServletRequest request, HttpServletResponse response) {
         return ResponseEntity.badRequest()
                 .body(new ErrorBody("VALIDATION_ERROR", "请检查下单请求体", requestId(request, response)));
     }
 
-    @ExceptionHandler(DataAccessException.class)
-    public ResponseEntity<ErrorBody> storageError(DataAccessException e, HttpServletRequest request,
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ErrorBody> invalidQuery(HttpServletRequest request, HttpServletResponse response) {
+        return ResponseEntity.badRequest()
+                .body(new ErrorBody("VALIDATION_ERROR", "page 和 size 必须是整数", requestId(request, response)));
+    }
+
+    // 数据库异常的详细原因留在服务端日志，前端收到带追踪编号的 503。
+    @ExceptionHandler({DataAccessException.class, TransactionException.class})
+    public ResponseEntity<ErrorBody> storageError(RuntimeException e, HttpServletRequest request,
                                                    HttpServletResponse response) {
         String id = requestId(request, response);
         log.warn("订单库操作失败 requestId={}", id, e);
@@ -61,5 +79,6 @@ public class OrderApiErrors {
                 .body(new ErrorBody("SERVICE_UNAVAILABLE", "订单服务暂时无法确认请求结果", id));
     }
 
+    /** 错误响应体，包含稳定的错误码、提示和本次请求的追踪编号。 */
     public record ErrorBody(String code, String message, String requestId) {}
 }

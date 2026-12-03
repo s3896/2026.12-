@@ -3,6 +3,10 @@ package com.example.orderservice.pojo;
 import java.time.Instant;
 import java.time.ZoneOffset;
 
+/**
+ * 返回给前端的订单 DTO。下单、订单详情和分页列表共用这套订单字段。
+ * from 方法从 Order 实体提取对外字段，并把数据库里的 UTC 时间转成 Instant。
+ */
 public record OrderResponse(
         String orderId,
         String productId,

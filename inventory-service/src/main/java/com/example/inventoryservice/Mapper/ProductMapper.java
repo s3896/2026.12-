@@ -40,4 +40,12 @@ public interface ProductMapper {
             WHERE product_id = #{productId} AND available_stock >= #{quantity}
             """)
     int deductAvailableStock(@Param("productId") String productId, @Param("quantity") int quantity);
+
+    // 用一条 UPDATE 完成加库存，避免并发读写覆盖，并防止超过 MySQL 有符号 INT 的上限。
+    @Update("""
+            UPDATE products
+            SET available_stock = available_stock + #{quantity}
+            WHERE product_id = #{productId} AND available_stock <= 2147483647 - #{quantity}
+            """)
+    int releaseAvailableStock(@Param("productId") String productId, @Param("quantity") int quantity);
 }

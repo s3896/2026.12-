@@ -4,6 +4,10 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+/**
+ * 商品数据对象。MyBatis 将 products 表的一行映射为 Product，
+ * 商品列表和详情接口也用它返回商品编号、名称、当前单价和可售库存。
+ */
 @AllArgsConstructor
 @NoArgsConstructor
 @Data

@@ -26,11 +26,35 @@ npm ci
 npm run dev
 ~~~
 
-本机入口通过 Vite 提供 Vue 页面和热更新，并沿用同源转发。/api/products 转发到 8083，/api/orders 和 /demo/payments 转发到 8081。可通过 INVENTORY_URL、ORDER_URL 指定上游地址。P03 网关就绪后，可以把 GATEWAY_URL 设为 http://127.0.0.1:8088 再启动同一入口，业务请求会经过网关。前端页面只依赖相对接口路径。
+本机入口通过 Vite 提供 Vue 页面和热更新，并沿用同源转发。/api/products 转发到 8083，/api/orders（含沙箱支付）转发到 8081。可通过 INVENTORY_URL、ORDER_URL 指定上游地址。P03 网关就绪后，可以把 GATEWAY_URL 设为 http://127.0.0.1:8088 再启动同一入口，业务请求会经过网关。前端页面只依赖相对接口路径。
 
-页面会展示请求方法与路径、HTTP 状态、原始响应体，以及后端返回的业务错误码或链路 ID。浏览器 F12 的 Network 面板也能查看同一次响应。页面中的测试支付会请求后端的 POST /demo/payments，订单状态由接口返回，异步支付使用订单详情轮询。
+页面会展示请求方法与路径、HTTP 状态、原始响应体，以及后端返回的业务错误码或链路 ID。浏览器 F12 的 Network 面板也能查看同一次响应。
 
 在 frontend 目录运行 npm run build，部署文件会输出到 frontend/dist。交给 C 网关部署时，由网关在相同的 HTTP 入口提供 dist 中的页面和后端路由。实训手册使用的 /docs 链接需要由网关提供。
+
+## 支付宝沙箱联调
+
+1. 在[支付宝沙箱平台](https://open.alipay.com/develop/sandbox/app)准备电脑网站支付沙箱应用和沙箱买家账号。配置 RSA2 签名，保存应用私钥和支付宝公钥为两个文本文件，放在项目目录之外。应用私钥支持 PKCS#8 PEM 或原始 Base64 文本，支付宝公钥支持 PEM 或原始 Base64 文本。
+2. 已有订单库时，用数据库管理账号执行 [沙箱支付迁移](order-service/db/migrate-alipay-sandbox.sql)。新库执行上面的订单库建表即可。
+3. 在 IDEA 的 OrderServiceApplication 运行配置中，打开「修改选项 → 环境变量」，添加下表中的设置并重启订单服务。
+
+| 环境变量 | 本机填什么 |
+| --- | --- |
+| ALIPAY_SANDBOX_ENABLED | true。默认关闭 |
+| ALIPAY_SANDBOX_APP_ID | 支付宝沙箱应用的 APPID |
+| ALIPAY_SANDBOX_PRIVATE_KEY_FILE | 应用私钥文件的绝对路径 |
+| ALIPAY_SANDBOX_PUBLIC_KEY_FILE | 支付宝公钥文件的绝对路径 |
+
+4. 在商城创建一笔新订单，确认状态为 PENDING_PAYMENT。打开订单详情，点击「支付宝沙箱支付」和「打开沙箱收银台」。用沙箱买家账号付款，回到商城点击「查询支付结果」。订单服务主动向支付宝查单并校验订单号和金额，确认到账后订单显示 PAID。
+
+两个请求都使用 `X-Demo-User` 请求头且请求体为空。
+
+| API | 成功响应 |
+| --- | --- |
+| POST /api/orders/{orderId}/payments/alipay | 200，返回 orderId 和签名后的 paymentUrl |
+| POST /api/orders/{orderId}/payments/alipay/query | 200，返回订单详情。等待付款时仍显示 PENDING_PAYMENT，确认收款后显示 PAID |
+
+本机使用主动查单，商城可以运行在 127.0.0.1。请使用测试订单库完成沙箱联调，测试买家账号和密钥文件都保存在本机。
 
 ## 当前进度与验收
 

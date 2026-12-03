@@ -3,6 +3,10 @@ package com.example.orderservice.pojo;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import tools.jackson.databind.JsonNode;
 
+/**
+ * 下单请求 DTO，接收 POST /api/orders 请求体中的商品编号和购买件数。
+ * 买家 ID 和幂等键由 Controller 从请求头单独读取。
+ */
 public record CreateOrderRequest(
         String productId,
         Integer quantity

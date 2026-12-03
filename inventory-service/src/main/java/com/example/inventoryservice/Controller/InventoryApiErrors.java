@@ -45,7 +45,7 @@ public class InventoryApiErrors {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ErrorBody> invalidBody(HttpServletRequest request, HttpServletResponse response) {
         return ResponseEntity.badRequest()
-                .body(new ErrorBody("VALIDATION_ERROR", "请检查扣库存请求体", requestId(request, response)));
+                .body(new ErrorBody("VALIDATION_ERROR", "请检查库存操作请求体", requestId(request, response)));
     }
 
     @ExceptionHandler({DataAccessException.class, TransactionException.class})
@@ -54,7 +54,7 @@ public class InventoryApiErrors {
         String id = requestId(request, response);
         LoggerFactory.getLogger(InventoryApiErrors.class).warn("库存库操作失败 requestId={}", id, e);
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
-                .body(new ErrorBody("SERVICE_UNAVAILABLE", "库存服务暂未确认扣减结果", id));
+                .body(new ErrorBody("SERVICE_UNAVAILABLE", "库存服务暂未确认操作结果", id));
     }
 
     public record ErrorBody(String code, String message, String requestId) {}

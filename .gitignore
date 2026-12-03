@@ -23,3 +23,6 @@ node_modules/
 .DS_Store
 Thumbs.db
 ~$*
+
+# 本机密钥与账号，绝不入库
+沙箱账号.txt

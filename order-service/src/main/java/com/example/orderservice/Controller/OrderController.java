@@ -1,11 +1,14 @@
 package com.example.orderservice.Controller;
 
+import java.util.List;
 import java.util.Map;
 
 import com.example.orderservice.Service.OrderService;
 import com.example.orderservice.pojo.CreateOrderRequest;
 import com.example.orderservice.pojo.CreateOrderResult;
+import com.example.orderservice.pojo.Order;
 import com.example.orderservice.pojo.OrderResponse;
+import com.example.orderservice.pojo.PageResult;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,10 +37,27 @@ public class OrderController {
             HttpServletRequest httpRequest,
             HttpServletResponse httpResponse
     ) {
+//        requestId 用来追踪一次http请求
         String requestId = OrderApiErrors.requestId(httpRequest, httpResponse);
         CreateOrderResult result = orderService.createOrder(buyerId, idempotencyKey, request, requestId);
         HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
         return ResponseEntity.status(status).body(OrderResponse.from(result.order()));
+    }
+
+    @GetMapping
+    public PageResult<OrderResponse> listOrders(
+            @RequestHeader(value = "X-Demo-User", required = false) String buyerId,
+            @RequestParam(name = "page", defaultValue = "1") int page,
+            @RequestParam(name = "size", defaultValue = "20") int size,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) {
+        OrderApiErrors.requestId(request, response);
+        PageResult<Order> result = orderService.listOrders(buyerId, page, size);
+        List<OrderResponse> items = result.items().stream()
+                .map(OrderResponse::from)
+                .toList();
+        return new PageResult<>(items, result.page(), result.size(), result.total());
     }
 
     @GetMapping("/{orderId}")

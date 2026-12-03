@@ -3,6 +3,7 @@ package com.example.orderservice.pojo;
 import lombok.Data;
 import java.time.LocalDateTime;
 
+/** 订单实体，对应 order_db 的 orders 表，供订单服务通过 MyBatis 保存和查询订单。 */
 @Data
 public class Order {
     // 订单号，由订单服务生成 UUID，作为 orders 表的主键。

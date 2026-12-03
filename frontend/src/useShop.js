@@ -3,6 +3,18 @@ import { api, buyerHeaders, isOrder, isPage, isProduct, orderPath, validate } fr
 
 const views = ['shop', 'orders', 'guide'];
 const pageSize = 20;
+const alipayPath = id => orderPath(id) + '/payments/alipay';
+
+function isAlipaySandboxUrl(value) {
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname === 'openapi-sandbox.dl.alipaydev.com'
+      && url.pathname === '/gateway.do' && !url.username && !url.password && !url.port;
+  } catch {
+    return false;
+  }
+}
 // 商品接口尚未返回分类。这里仅维护陈列分组，商品名称、库存和价格都取自接口。
 const categoriesById = new Map([
   ['SKU-1001', '手冲壶'],
@@ -118,12 +130,14 @@ export function useShop() {
   }
 
   async function openOrder(id, created) {
-    const state = reactive({ kind: 'order', id, busy: false, refreshing: false });
+    const state = reactive({
+      kind: 'order', id, busy: false, refreshing: false, paymentUrl: null
+    });
     modal.value = state;
     const result = created || validate(await api(orderPath(id), { headers: buyerHeaders }), isOrder,
       '订单详情响应字段不符合接口文档。');
     if (modal.value !== state) return;
-    state.results = [result];
+    state.result = result;
     if (result.ok) state.order = result.data;
   }
 
@@ -149,55 +163,37 @@ export function useShop() {
     state.action = result;
   }
 
-  async function pay(outcome) {
+  async function startAlipayPayment() {
     const state = modal.value;
-    if (state?.kind !== 'order' || state.busy || state.refreshing || state.pendingPayment) return;
+    if (state?.kind !== 'order' || state.order?.status !== 'PENDING_PAYMENT'
+      || state.busy || state.refreshing || state.paymentUrl) return;
     state.busy = true;
-    state.sendingOutcome = outcome;
-    let result = await api('/demo/payments', {
-      method: 'POST', headers: buyerHeaders, body: { orderId: state.id, outcome }
-    });
+    const result = validate(await api(alipayPath(state.id), { method: 'POST', headers: buyerHeaders }),
+      data => data?.orderId === state.id && isAlipaySandboxUrl(data.paymentUrl),
+      '支付响应缺少有效的支付宝沙箱收银台地址。');
     if (modal.value !== state) return;
     state.busy = false;
-    if (result.ok && result.status === 202 && result.data?.accepted === true && result.data.orderId === state.id) {
-      state.pendingPayment = result;
-      state.results = [result];
-      return refreshOrder(10);
+    state.result = result;
+    if (result.ok) {
+      state.paymentUrl = result.data.paymentUrl;
     }
-    result = validate(result, isOrder, '支付响应缺少订单对象或受理凭证。');
-    state.results = [result];
-    if (result.ok) state.order = result.data;
   }
 
-  async function refreshOrder(attempts = 1) {
+  async function refreshOrder(checkPayment = false) {
     const state = modal.value;
-    if (state?.kind !== 'order' || state.refreshing || state.busy) return;
-    state.refreshing = true;
-    let path = orderPath(state.id);
-    if (state.pendingPayment?.location) {
-      try {
-        const target = new URL(state.pendingPayment.location, window.location.origin);
-        if (target.origin === window.location.origin && target.pathname === path) path += target.search;
-      } catch {
-        // The order detail route remains available if Location is invalid.
-      }
-    }
-    try {
-      for (let attempt = 0; attempt < attempts && modal.value === state; attempt++) {
-        if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000));
-        if (modal.value !== state) break;
-        const result = validate(await api(path, { headers: buyerHeaders }), isOrder,
-          '订单详情响应字段不符合接口文档。');
-        if (modal.value !== state) break;
-        state.results = state.pendingPayment ? [state.pendingPayment, result] : [result];
-        if (result.ok) {
-          state.order = result.data;
-          if (!['PENDING_PAYMENT', 'PENDING_STOCK'].includes(result.data.status)) state.pendingPayment = null;
-        }
-        if (!state.pendingPayment || !result.ok) break;
-      }
-    } finally {
-      state.refreshing = false;
+    if (state?.kind !== 'order' || state.refreshing || state.busy
+      || (checkPayment && state.order?.status !== 'PENDING_PAYMENT')) return;
+    state.refreshing = checkPayment ? 'payment' : 'order';
+    const path = checkPayment ? alipayPath(state.id) + '/query' : orderPath(state.id);
+    const result = validate(await api(path, {
+      method: checkPayment ? 'POST' : 'GET', headers: buyerHeaders
+    }), data => isOrder(data) && data.orderId === state.id, '响应缺少当前订单的有效数据。');
+    if (modal.value !== state) return;
+    state.refreshing = false;
+    state.result = { ...result, paymentQuery: checkPayment };
+    if (result.ok) {
+      state.order = result.data;
+      if (state.order.status !== 'PENDING_PAYMENT') state.paymentUrl = null;
     }
   }
 
@@ -227,6 +223,6 @@ export function useShop() {
   return {
     view, pageData, pageResult, isLastPage, modal, loadPage, openProduct, openOrder,
     keyword, category, filtered, setFilters,
-    closeDialog, submitOrder, pay, refreshOrder, showOrders
+    closeDialog, submitOrder, startAlipayPayment, refreshOrder, showOrders
   };
 }
