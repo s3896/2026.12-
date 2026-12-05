@@ -6,7 +6,8 @@ const orderViews = ['orders', 'refunds'];
 export const accountViews = ['account', 'account-info', 'guide', ...orderViews];
 const listViews = ['shop', ...orderViews];
 const adminViews = ['admin', 'admin-products'];
-const views = ['shop', 'cart', 'login', ...adminViews, ...accountViews];
+export const authViews = ['login', 'register'];
+const views = ['shop', 'cart', ...authViews, ...adminViews, ...accountViews];
 const pageSize = 20;
 const orderRefreshMs = 5000;
 const alipayPath = id => orderPath(id) + '/payments/alipay';
@@ -336,12 +337,14 @@ export function useShop() {
     requireLogin('account-info');
   }
 
-  async function signIn(credentials) {
+  async function authenticate(credentials, registering) {
     accountError.value = '';
     loginNotice.value = '';
-    const result = await api('/api/auth/login', { method: 'POST', body: credentials });
+    const path = registering ? '/api/auth/register' : '/api/auth/login';
+    const result = await api(path, { method: 'POST', body: credentials });
     if (!result.ok) {
-      accountError.value = result.data?.message || result.message || '暂时无法登录，请重试。';
+      const fallback = registering ? '暂时无法注册，请重试。' : '暂时无法登录，请重试。';
+      accountError.value = result.data?.message || result.message || fallback;
       return;
     }
     clearCsrf();
@@ -371,12 +374,15 @@ export function useShop() {
 
   async function navigate() {
     const requested = readView();
+    if (requested !== view.value && authViews.includes(view.value) && authViews.includes(requested)) {
+      accountError.value = '';
+    }
     view.value = requested;
     listVersion++;
     pageResult.value = null;
     closeDialog();
     // 根地址先恢复会话；刷新时已登录的用户可以直接回到对应角色的首页。
-    if (requested === 'home' || requested === 'login') {
+    if (requested === 'home' || authViews.includes(requested)) {
       await sessionReady;
       if (requested !== readView()) return;
       if (requested === 'home' || user.value) {
@@ -447,7 +453,7 @@ export function useShop() {
   return {
     view, pageData, pageResult, isLastPage, modal, loadPage, openProduct, openOrder,
     keyword, category, filtered, setFilters,
-    user, checkingSession, accountError, loginNotice, signIn, signOut, updateProfile, passwordChanged,
+    user, checkingSession, accountError, loginNotice, authenticate, signOut, updateProfile, passwordChanged,
     cart, checkoutCart, closeDialog, addToCart, startAlipayPayment, rememberCheckout, requestRefund, refreshOrder, showOrders
   };
 }

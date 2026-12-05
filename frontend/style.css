@@ -170,6 +170,7 @@ img.profile-avatar { object-fit: cover; }
 .account-form .primary { min-height: 46px; margin-top: 4px; }
 .form-message { border-radius: 7px; padding: 10px 12px; background: #f8ece8; color: #85382e; font-size: .9rem; overflow-wrap: anywhere; }
 .product-description { margin: 0 0 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.auth-links { display: flex; flex-wrap: wrap; column-gap: 18px; }
 .browse-link { display: inline-flex; gap: 6px; margin-top: 18px; color: var(--pine); font-size: .88rem; text-decoration: underline; text-underline-offset: 4px; }
 
 .hero { min-height: clamp(230px, 20vw, 285px); }

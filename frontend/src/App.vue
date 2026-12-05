@@ -9,15 +9,16 @@ import AdminProducts from './components/AdminProducts.vue';
 import AccountNav from './components/AccountNav.vue';
 import AccountProfile from './components/AccountProfile.vue';
 import CartPage from './components/CartPage.vue';
-import { accountViews, categories, useShop } from './useShop.js';
+import { accountViews, authViews, categories, useShop } from './useShop.js';
 
 const {
   view, pageResult, pageData, isLastPage, modal, loadPage, openProduct, openOrder, closeDialog,
   cart, checkoutCart, addToCart, startAlipayPayment, rememberCheckout, requestRefund, refreshOrder, showOrders, category, filtered, setFilters,
-  user, checkingSession, accountError, loginNotice, signIn, signOut, updateProfile, passwordChanged
+  user, checkingSession, accountError, loginNotice, authenticate, signOut, updateProfile, passwordChanged
 } = useShop();
 const cartCount = cart.count;
 const accountSection = computed(() => accountViews.includes(view.value));
+const authSection = computed(() => authViews.includes(view.value));
 const listName = computed(() => view.value === 'shop' ? '商品' : view.value === 'refunds' ? '退款记录' : '订单');
 const emptyTitle = computed(() => {
   if (view.value === 'shop') return '暂无匹配商品';
@@ -92,7 +93,7 @@ watch(modal, state => {
         <a v-if="user?.role === 'ADMIN'" href="#admin" :class="{ active: view === 'admin' }" :aria-current="view === 'admin' ? 'page' : undefined">管理订单</a>
         <a v-if="user?.role === 'ADMIN'" href="#admin-products" :class="{ active: view === 'admin-products' }"
           :aria-current="view === 'admin-products' ? 'page' : undefined">商品管理</a>
-        <a v-if="!user && !checkingSession" href="#login" :class="{ active: view === 'login' }">登录</a>
+        <a v-if="!user && !checkingSession" href="#login" :class="{ active: authSection }">登录</a>
         <template v-if="user">
           <a class="account-name" href="#account" :class="{ active: accountSection }"
             :aria-label="user.username + '，个人中心'" :aria-current="view === 'account' ? 'page' : undefined">
@@ -105,9 +106,12 @@ watch(modal, state => {
   </header>
 
   <main id="content" class="container">
-    <p v-if="accountError && view !== 'login'" class="note" role="alert">{{ accountError }}</p>
-    <p v-if="view === 'home' || (view === 'login' && checkingSession)" class="page" role="status">正在检查登录状态…</p>
-    <LoginPage v-else-if="view === 'login'" :error="accountError" :notice="loginNotice" :sign-in="signIn" />
+    <p v-if="accountError && !authSection" class="note" role="alert">{{ accountError }}</p>
+    <p v-if="view === 'home' || (authSection && checkingSession)" class="page" role="status">正在检查登录状态…</p>
+    <template v-else-if="authSection">
+      <LoginPage v-if="!user" :key="view" :registering="view === 'register'"
+        :error="accountError" :notice="loginNotice" :authenticate="authenticate" />
+    </template>
     <template v-else-if="view === 'cart'">
       <p v-if="checkingSession" class="page" role="status">正在检查登录状态…</p>
       <CartPage v-else-if="user" :cart="cart" :format-price="price" @checkout="checkoutCart" />

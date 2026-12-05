@@ -66,6 +66,7 @@ public class OrderSecurity {
                         .requestMatchers(HttpMethod.GET, "/api/auth/csrf", "/api/orders/ping", "/actuator/health/**",
                                 "/actuator/prometheus").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/payments/alipay/notify").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/register").anonymous()
                         .requestMatchers(HttpMethod.GET, "/api/admin/orders").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/admin/orders/*/refund-review").hasRole("ADMIN")
                         .requestMatchers("/api/admin/products", "/api/admin/products/**").hasRole("ADMIN")
@@ -81,7 +82,9 @@ public class OrderSecurity {
                             boolean authenticated = SecurityContextHolder.getContext().getAuthentication() != null
                                     && !(SecurityContextHolder.getContext().getAuthentication()
                                         instanceof org.springframework.security.authentication.AnonymousAuthenticationToken);
-                            if (csrf && !authenticated && !"/api/auth/login".equals(request.getServletPath())) {
+                            String path = request.getServletPath();
+                            boolean publicAuth = "/api/auth/login".equals(path) || "/api/auth/register".equals(path);
+                            if (csrf && !authenticated && !publicAuth) {
                                 failure(json, request, response, 401, "LOGIN_REQUIRED", "请先登录");
                             } else {
                                 failure(json, request, response, 403, csrf ? "CSRF_INVALID" : "FORBIDDEN",

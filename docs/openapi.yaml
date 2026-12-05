@@ -22,6 +22,32 @@ paths:
       responses:
         '200':
           description: 返回 headerName、parameterName 和 token。浏览器保留会话 Cookie。
+  /api/auth/register:
+    post:
+      summary: 注册买家账号并登录
+      security:
+        - Csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, pattern: '^[A-Za-z0-9_-]{1,8}$' }
+                password: { type: string, format: password, minLength: 8, description: '最多 72 个 UTF-8 字节' }
+      responses:
+        '201':
+          description: 注册成功，角色为 USER，并更换会话 Cookie。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '400': { description: 用户名或密码不符合规则。 }
+        '403': { description: CSRF 校验失败或当前已有登录会话。 }
+        '409': { description: 用户名已被占用。 }
+        '429': { description: 网关限制了该来源 IP 的注册请求。 }
   /api/auth/login:
     post:
       summary: 使用用户名与密码登录

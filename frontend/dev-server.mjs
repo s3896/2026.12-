@@ -28,7 +28,7 @@ function reply(res, status, code, message) {
 function apiOrigin(method, path) {
   if (method === 'GET' && /^\/api\/products(?:\/[^/]+)?$/.test(path)) return gateway || inventory;
   if (method === 'GET' && ['/api/auth/me', '/api/auth/csrf', '/api/auth/avatar', '/api/admin/orders', '/api/admin/products'].includes(path)) return gateway || orders;
-  if (method === 'POST' && ['/api/auth/login', '/api/auth/logout', '/api/auth/username', '/api/auth/password', '/api/auth/avatar'].includes(path)) return gateway || orders;
+  if (method === 'POST' && ['/api/auth/login', '/api/auth/register', '/api/auth/logout', '/api/auth/username', '/api/auth/password', '/api/auth/avatar'].includes(path)) return gateway || orders;
   if (method === 'POST' && /^\/api\/admin\/orders\/[^/]+\/refund-review$/.test(path)) return gateway || orders;
   if (method === 'POST' && path === '/api/admin/products') return gateway || orders;
   if (method === 'POST' && /^\/api\/admin\/products\/[^/]+\/(changes|image)$/.test(path)) return gateway || orders;

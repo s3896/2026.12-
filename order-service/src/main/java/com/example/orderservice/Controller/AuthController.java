@@ -6,6 +6,7 @@ import com.example.orderservice.security.MallPrincipal;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.*;
@@ -63,6 +64,18 @@ public class AuthController {
         }
     }
 
+    @PostMapping("/register")
+    public ResponseEntity<AccountService.Profile> register(@RequestBody Registration input,
+            HttpServletRequest request, HttpServletResponse response) {
+        var account = accounts.register(input.username(), input.password());
+        var principal = new MallPrincipal(account);
+        principal.eraseCredentials();
+        // 注册后复用现有会话创建逻辑，更换匿名会话 ID，并让浏览器重新获取 CSRF 令牌。
+        establishSession(UsernamePasswordAuthenticationToken.authenticated(principal, null, principal.getAuthorities()),
+                request, response);
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(accounts.profile(account.userId()));
+    }
+
     @GetMapping("/me")
     public ResponseEntity<AccountService.Profile> me(@AuthenticationPrincipal MallPrincipal user) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(accounts.profile(user.userId()));
@@ -110,6 +123,7 @@ public class AuthController {
     }
 
     public record Login(String username, String password) {}
+    public record Registration(String username, String password) {}
     public record UsernameUpdate(String username, String currentPassword) {}
     public record PasswordUpdate(String currentPassword, String newPassword) {}
 }
