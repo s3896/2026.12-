@@ -5,6 +5,9 @@ import com.example.orderservice.Controller.AlipayNotificationController;
 import com.example.orderservice.Controller.OrderTraceFilter;
 import com.example.orderservice.Mapper.AlipaySandboxPaymentMapper;
 import com.example.orderservice.Mapper.OrderMapper;
+import com.example.orderservice.Mapper.RefundMapper;
+import com.example.orderservice.Controller.RefundController;
+import com.example.orderservice.Controller.OrderApiErrors;
 import com.example.orderservice.client.AlipaySandboxClient;
 import com.example.orderservice.client.InventoryClient;
 import org.apache.ibatis.session.Configuration;
@@ -15,6 +18,12 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import com.example.orderservice.security.MallPrincipal;
+import com.example.orderservice.Mapper.MallUserMapper;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
@@ -48,6 +57,7 @@ public class PaymentFlowTest {
     private AlipaySandboxPaymentMapper payments;
     private AlipaySandboxClient alipay;
     private AlipaySandboxService service;
+    private RefundService refunds;
     private InventoryClient inventory;
     private MockMvc http;
     private String providerPrivate;
@@ -68,11 +78,16 @@ public class PaymentFlowTest {
                 product_id VARCHAR, product_name VARCHAR, unit_price_cents BIGINT, quantity INT, amount_cents BIGINT,
                 status VARCHAR, expires_at TIMESTAMP, cancel_reason VARCHAR, created_at TIMESTAMP,
                 updated_at TIMESTAMP, next_payment_attempt_at TIMESTAMP, inventory_error_code VARCHAR,
-                next_stock_attempt_at TIMESTAMP, stock_attempts BIGINT DEFAULT 0)
+                next_stock_attempt_at TIMESTAMP, stock_attempts BIGINT DEFAULT 0, item_count INT DEFAULT 1)
                 """);
         db.execute("""
                 CREATE TABLE alipay_sandbox_payments(order_id VARCHAR PRIMARY KEY, out_trade_no VARCHAR UNIQUE,
                 amount_cents BIGINT, trade_no VARCHAR UNIQUE, paid_at TIMESTAMP, created_at TIMESTAMP)
+                """);
+        db.execute("""
+                CREATE TABLE alipay_sandbox_refunds(order_id VARCHAR PRIMARY KEY, out_request_no VARCHAR UNIQUE,
+                amount_cents BIGINT, requested_at TIMESTAMP, confirmed_at TIMESTAMP, attempts INT DEFAULT 0,
+                next_attempt_at TIMESTAMP, review_decision VARCHAR, reviewed_by VARCHAR, reviewed_at TIMESTAMP)
                 """);
         db.update("""
                 INSERT INTO orders(order_id,buyer_id,amount_cents,quantity,status,expires_at)
@@ -81,6 +96,7 @@ public class PaymentFlowTest {
         var config = new Configuration();
         config.setMapUnderscoreToCamelCase(true);
         config.addMapper(OrderMapper.class);
+        config.addMapper(RefundMapper.class);
         config.addMapper(AlipaySandboxPaymentMapper.class);
         var factory = new SqlSessionFactoryBean();
         factory.setDataSource(ds);
@@ -102,7 +118,12 @@ public class PaymentFlowTest {
                 "https://sandbox.example.test/api/payments/alipay/notify", PID));
         service = new AlipaySandboxService(orderService, orders, payments, alipay, new DataSourceTransactionManager(ds));
         inventory = mock(InventoryClient.class);
-        http = MockMvcBuilders.standaloneSetup(new AlipayNotificationController(service))
+        refunds = new RefundService(orderService, orders, payments, session.getMapper(RefundMapper.class),
+                alipay, new DataSourceTransactionManager(ds));
+        db.update("UPDATE orders SET created_at=UTC_TIMESTAMP(3)");
+        http = MockMvcBuilders.standaloneSetup(new AlipayNotificationController(service), new RefundController(refunds))
+                .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
+                .setControllerAdvice(new OrderApiErrors())
                 .addFilters(new OrderTraceFilter()).build();
     }
 
@@ -307,6 +328,159 @@ public class PaymentFlowTest {
         recovery.recover();
         assertEquals("PENDING_STOCK", recovery.process(order, "deduct-test").getStatus());
         verify(inventory, times(1)).deduct(any(), anyString());
+    }
+
+    @Test
+    void refundEndpointChecksBuyerAndRequiresConfirmedPayment() throws Exception {
+        String path = "/api/orders/" + ORDER + "/payments/alipay/refund";
+        refundAs(path, "other").andExpect(status().isNotFound());
+        refundAs(path, BUYER).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("ORDER_NOT_REFUNDABLE"));
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM alipay_sandbox_refunds", Integer.class));
+    }
+
+    @Test
+    void lostRefundReceiptRecoveredBeforeRestockingOnce() throws Exception {
+        payments.insert(ORDER, MERCHANT_NO, 5800);
+        var paid = signed("58.00", PID);
+        notify(paid, "success");
+        db.update("UPDATE orders SET expires_at=?", databaseTime(3).plusMinutes(14));
+        String path = "/api/orders/" + ORDER + "/payments/alipay/refund";
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> refunds.request(BUYER, ORDER).getStatus());
+            var second = pool.submit(() -> refunds.request(BUYER, ORDER).getStatus());
+            assertEquals("REFUND_PENDING", first.get());
+            assertEquals("REFUND_PENDING", second.get());
+        } finally {
+            pool.shutdownNow();
+        }
+        refundAs(path, BUYER).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("REFUND_PENDING"));
+        refunds.processDue();
+        assertEquals("REFUND_PENDING", orderStatus());
+        verify(alipay, never()).refund(any(), anyString());
+        verify(alipay, never()).queryRefund(any(), anyString());
+        assertTrue(orders.findDueStockReleases(10).isEmpty());
+        assertEquals("REFUNDING", refunds.review("admin-001", ORDER, "APPROVED").getStatus());
+        assertEquals("REFUNDING", refunds.review("admin-002", ORDER, "APPROVED").getStatus());
+        assertEquals("admin-001", db.queryForObject("SELECT reviewed_by FROM alipay_sandbox_refunds", String.class));
+        assertNotNull(db.queryForObject("SELECT reviewed_at FROM alipay_sandbox_refunds", LocalDateTime.class));
+        assertThrows(AlipaySandboxException.class, () -> refunds.review("admin-002", ORDER, "REJECTED"));
+        String key = "R" + MERCHANT_NO;
+        doReturn(false).when(alipay).refund(any(), eq(key));
+        refunds.processDue();
+        assertTrue(orders.findDueStockReleases(10).isEmpty());
+        db.update("UPDATE alipay_sandbox_refunds SET next_attempt_at=UTC_TIMESTAMP(3)");
+        doReturn(true).when(alipay).queryRefund(any(), eq(key));
+        refunds.processDue();
+        assertEquals("REFUND_RELEASE", orderStatus());
+        assertNotNull(db.queryForObject("SELECT confirmed_at FROM alipay_sandbox_refunds", LocalDateTime.class));
+        notify(paid, "success");
+        when(inventory.release(any(), anyString())).thenReturn(UNKNOWN, RELEASED);
+        var worker = new StockReservationService(orders, inventory, 10);
+        worker.recoverReleases();
+        assertEquals("REFUND_RELEASE", orderStatus());
+        db.update("UPDATE orders SET next_payment_attempt_at=NULL");
+        worker.recoverReleases();
+        worker.recoverReleases();
+        verify(inventory, times(2)).release(any(), anyString());
+        refundAs(path, BUYER).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REFUNDED"));
+        assertEquals("REFUNDED", service.query(BUYER, ORDER).getStatus());
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM alipay_sandbox_refunds", Integer.class));
+        verify(alipay, times(1)).refund(any(), eq(key));
+    }
+
+    @Test
+    void unresolvedRefundPausesForReviewWithoutReleasingStock() throws Exception {
+        payments.insert(ORDER, MERCHANT_NO, 5800);
+        notify(signed("58.00", PID), "success");
+        refunds.request(BUYER, ORDER);
+        refunds.review("admin-001", ORDER, "APPROVED");
+        db.update("UPDATE alipay_sandbox_refunds SET attempts=7");
+        doReturn(false).when(alipay).queryRefund(any(), anyString());
+        doReturn(false).when(alipay).refund(any(), anyString());
+        refunds.processDue();
+        refunds.processDue();
+        assertEquals("REFUND_REVIEW", orderStatus());
+        assertTrue(orders.findDueStockReleases(10).isEmpty());
+        verify(alipay, times(1)).refund(any(), anyString());
+    }
+
+    @Test
+    void rejectedRefundKeepsOriginalPaymentAndCannotEnterWorkerQueue() throws Exception {
+        payments.insert(ORDER, MERCHANT_NO, 5800);
+        notify(signed("58.00", PID), "success");
+        refunds.request(BUYER, ORDER);
+        assertEquals("REFUND_REJECTED", refunds.review("admin-001", ORDER, "REJECTED").getStatus());
+        assertEquals("REFUND_REJECTED", refunds.request(BUYER, ORDER).getStatus());
+        assertThrows(AlipaySandboxException.class, () -> refunds.review("admin-002", ORDER, "APPROVED"));
+        refunds.processDue();
+        assertNotNull(payments.findByOrderId(ORDER).paidAt());
+        assertTrue(orders.findDueStockReleases(10).isEmpty());
+        verify(alipay, never()).refund(any(), anyString());
+        verify(alipay, never()).queryRefund(any(), anyString());
+    }
+
+    @Test
+    void legacyAttemptWithoutApprovalOnlyQueriesAndPauses() throws Exception {
+        payments.insert(ORDER, MERCHANT_NO, 5800);
+        notify(signed("58.00", PID), "success");
+        refunds.request(BUYER, ORDER);
+        db.update("UPDATE orders SET status='REFUNDING'");
+        db.update("UPDATE alipay_sandbox_refunds SET attempts=7, next_attempt_at=UTC_TIMESTAMP(3)");
+        doReturn(false).when(alipay).queryRefund(any(), anyString());
+        refunds.processDue();
+        assertEquals("REFUND_REVIEW", orderStatus());
+        verify(alipay, times(1)).queryRefund(any(), anyString());
+        verify(alipay, never()).refund(any(), anyString());
+    }
+
+    @Test
+    void sdkRefundChecksOriginalTradeAmountAndRequestNumber() throws Exception {
+        var sdk = mock(com.alipay.api.AlipayClient.class);
+        ReflectionTestUtils.setField(alipay, "client", sdk);
+        var payment = new com.example.orderservice.pojo.AlipaySandboxPayment(
+                ORDER, MERCHANT_NO, 5800, "12345", databaseTime(3));
+        var reply = new com.alipay.api.response.AlipayTradeRefundResponse();
+        reply.setCode("10000");
+        reply.setTradeNo("12345");
+        reply.setOutTradeNo(MERCHANT_NO);
+        reply.setRefundFee("58.00");
+        reply.setFundChange("Y");
+        when(sdk.execute(any(com.alipay.api.request.AlipayTradeRefundRequest.class))).thenReturn(reply);
+        String key = "R" + MERCHANT_NO;
+        assertTrue(alipay.refund(payment, key));
+        reply.setFundChange("N");
+        assertFalse(alipay.refund(payment, key));
+        reply.setRefundFee("5.80");
+        assertThrows(AlipaySandboxException.class, () -> alipay.refund(payment, key));
+
+        var query = new com.alipay.api.response.AlipayTradeFastpayRefundQueryResponse();
+        query.setCode("10000");
+        query.setRefundStatus("REFUND_SUCCESS");
+        query.setTradeNo("12345");
+        query.setOutTradeNo(MERCHANT_NO);
+        query.setRefundAmount("58");
+        query.setOutRequestNo(key);
+        when(sdk.execute(any(com.alipay.api.request.AlipayTradeFastpayRefundQueryRequest.class))).thenReturn(query);
+        assertTrue(alipay.queryRefund(payment, key));
+        query.setOutRequestNo("another");
+        assertThrows(AlipaySandboxException.class, () -> alipay.queryRefund(payment, key));
+    }
+
+    private ResultActions refundAs(String path, String buyer) throws Exception {
+        var principal = new MallPrincipal(new MallUserMapper.Account(buyer, buyer, buyer, "unused", "USER", 0, null));
+        var context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
+                principal, null, principal.getAuthorities()));
+        SecurityContextHolder.setContext(context);
+        try {
+            return http.perform(post(path));
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     private String inventoryErrorCode() {

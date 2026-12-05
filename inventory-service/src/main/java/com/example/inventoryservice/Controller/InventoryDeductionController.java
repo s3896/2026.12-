@@ -1,6 +1,7 @@
 package com.example.inventoryservice.Controller;
 
 import com.example.inventoryservice.Service.InventoryDeductionService;
+import com.example.inventoryservice.Service.InventoryBatchService;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -13,13 +14,18 @@ import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
 
 import java.util.UUID;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
 
 @RestController
 public class InventoryDeductionController {
     private final InventoryDeductionService service;
+    private final InventoryBatchService batches;
 
-    public InventoryDeductionController(InventoryDeductionService service) {
+    public InventoryDeductionController(InventoryDeductionService service, InventoryBatchService batches) {
         this.service = service;
+        this.batches = batches;
     }
 
     @PostMapping("/internal/inventory/deductions")
@@ -52,16 +58,60 @@ public class InventoryDeductionController {
                 new Receipt(command.orderId(), command.productId(), command.quantity(), outcome.name()));
     }
 
+    @PostMapping("/internal/inventory/batch-deductions")
+    public ResponseEntity<?> deductBatch(@RequestBody BatchCommand command, HttpServletRequest request,
+                                         HttpServletResponse response) {
+        return batchOperation(command, request, response, false);
+    }
+
+    @PostMapping("/internal/inventory/batch-releases")
+    public ResponseEntity<?> releaseBatch(@RequestBody BatchCommand command, HttpServletRequest request,
+                                          HttpServletResponse response) {
+        return batchOperation(command, request, response, true);
+    }
+
+    private ResponseEntity<?> batchOperation(BatchCommand command, HttpServletRequest request,
+                                             HttpServletResponse response, boolean release) {
+        String requestId = InventoryApiErrors.requestId(request, response);
+        if (!validOrderId(command.orderId()) || command.items() == null
+                || command.items().size() < 2 || command.items().size() > 10) {
+            throw invalidBatch();
+        }
+        var ids = new HashSet<String>();
+        for (var line : command.items()) {
+            if (line == null || !validProductId(line.productId()) || line.quantity() < 1 || !ids.add(line.productId())) {
+                throw invalidBatch();
+            }
+        }
+        var items = command.items().stream().sorted(Comparator.comparing(InventoryBatchService.Line::productId)).toList();
+        var outcome = release ? batches.release(command.orderId(), items) : batches.deduct(command.orderId(), items);
+        return switch (outcome) {
+            case DEDUCTED, RELEASED -> ResponseEntity.ok(new BatchReceipt(command.orderId(), items, outcome.name()));
+            case OUT_OF_STOCK -> ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(new InventoryApiErrors.ErrorBody(outcome.name(), "有商品库存不足，整批未扣库存", requestId));
+            case NO_DEDUCTION -> ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(new InventoryApiErrors.ErrorBody(outcome.name(), "没有成功的原批量扣减流水", requestId));
+        };
+    }
+
+    private static ResponseStatusException invalidBatch() {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, "批量库存请求需要合法订单号和 2 至 10 个不同商品");
+    }
+
+    private static boolean validProductId(String id) {
+        return id != null && !id.isBlank() && id.codePointCount(0, id.length()) <= 128;
+    }
+
     // 扣减和回补使用同一套请求字段和校验规则。
     private void validateCommand(Command command) {
-        if (!validOrderId(command.orderId()) || command.productId().isBlank()
-                || command.productId().codePointCount(0, command.productId().length()) > 128
+        if (!validOrderId(command.orderId()) || !validProductId(command.productId())
                 || command.quantity() < 1) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "订单号、商品编号或件数不合法");
         }
     }
 
     private boolean validOrderId(String value) {
+        if (value == null) return false;
         try {
             UUID id = UUID.fromString(value);
             return id.version() == 4 && id.variant() == 2 && id.toString().equals(value);
@@ -85,4 +135,6 @@ public class InventoryDeductionController {
     }
 
     public record Receipt(String orderId, String productId, int quantity, String operation) {}
+    public record BatchCommand(String orderId, List<InventoryBatchService.Line> items) {}
+    public record BatchReceipt(String orderId, List<InventoryBatchService.Line> items, String operation) {}
 }

@@ -48,14 +48,16 @@ class InternalInventoryTest {
         db.execute("DROP TABLE IF EXISTS products");
         db.execute("""
                 CREATE TABLE products(product_id VARCHAR(128) PRIMARY KEY, name VARCHAR NOT NULL,
-                price_cents BIGINT NOT NULL, available_stock INT NOT NULL CHECK (available_stock >= 0))
+                price_cents BIGINT NOT NULL, available_stock INT NOT NULL CHECK (available_stock >= 0),
+                description VARCHAR(2000) DEFAULT '', image_key VARCHAR(255),
+                status VARCHAR(12) NOT NULL DEFAULT 'ON_SALE', revision INT NOT NULL DEFAULT 0)
                 """);
         db.execute("""
                 CREATE TABLE inventory_operations(order_id CHAR(36), operation VARCHAR(16),
                 product_id VARCHAR(128) NOT NULL, quantity INT NOT NULL CHECK (quantity > 0),
                 result VARCHAR(20) NOT NULL, PRIMARY KEY(order_id, operation))
                 """);
-        db.update("INSERT INTO products VALUES (?, '测试商品', 5800, 1)", SKU);
+        db.update("INSERT INTO products(product_id, name, price_cents, available_stock) VALUES (?, '测试商品', 5800, 1)", SKU);
     }
 
     @Test
@@ -121,6 +123,26 @@ class InternalInventoryTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void hiddenProductRejectsNewDeductionsAndKeepsOldReleaseWorking() throws Exception {
+        String historicOrder = nextOrder();
+        db.update("UPDATE products SET available_stock=2 WHERE product_id=?", SKU);
+        expect(post("deductions", historicOrder, SKU, 1, TOKEN), 200, "DEDUCTED");
+        for (String state : List.of("OFF_SALE", "DELETED")) {
+            db.update("UPDATE products SET status=? WHERE product_id=?", state, SKU);
+            var detail = http.send(HttpRequest.newBuilder(uri("/api/products/" + SKU)).GET().build(),
+                    HttpResponse.BodyHandlers.discarding());
+            assertEquals(404, detail.statusCode());
+            expect(post("deductions", nextOrder(), SKU, 1, TOKEN), 409, "OUT_OF_STOCK");
+            assertEquals(1, stock());
+        }
+        var admin = http.send(HttpRequest.newBuilder(uri("/internal/inventory/products")).GET().build(),
+                HttpResponse.BodyHandlers.discarding());
+        assertEquals(401, admin.statusCode());
+        expect(post("releases", historicOrder, SKU, 1, TOKEN), 200, "RELEASED");
+        assertEquals(2, stock());
     }
 
     @Test

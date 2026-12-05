@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: 电商订单系统接口契约
-  version: 0.3.2
+  version: 0.4.0
   description: 商品、订单、扣库存及支付宝沙箱接口已实现。启用沙箱配置后，订单服务提供发起支付与主动查单。支持超时关单、库存回补和可选的支付宝沙箱异步通知。C 网关运维按后续规划。
 servers:
   - url: 'http://127.0.0.1:4173'
@@ -16,13 +16,325 @@ tags:
   - name: 运行检查
     description: 仅内网探活和指标采集
 paths:
+  /api/auth/csrf:
+    get:
+      summary: 取得当前会话 CSRF 令牌
+      responses:
+        '200':
+          description: 返回 headerName、parameterName 和 token。浏览器保留会话 Cookie。
+  /api/auth/login:
+    post:
+      summary: 使用用户名与密码登录
+      security:
+        - Csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: 登录成功并更换会话 Cookie。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '401':
+          description: 用户名或密码不正确（LOGIN_FAILED）。
+        '403':
+          description: CSRF 令牌缺失或失效（CSRF_INVALID）。
+  /api/auth/me:
+    get:
+      summary: 读取当前用户
+      security:
+        - Session: []
+      responses:
+        '200':
+          description: 当前登录用户。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/auth/logout:
+    post:
+      summary: 销毁登录会话
+      security:
+        - { Session: [], Csrf: [] }
+      responses:
+        '204':
+          description: 会话已清除。
+        '403':
+          description: CSRF 令牌缺失或失效。
+  /api/auth/username:
+    post:
+      summary: 修改当前账号登录用户名
+      security:
+        - { Session: [], Csrf: [] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, currentPassword]
+              properties:
+                username: { type: string, pattern: '^[A-Za-z0-9_-]{1,8}$' }
+                currentPassword: { type: string, format: password }
+      responses:
+        '200':
+          description: 返回更新后的账号信息，刷新当前会话与 CSRF。其他旧会话失效。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '400': {description: 用户名格式或当前密码不正确。}
+        '401': {description: 登录已失效。}
+        '403': {description: CSRF 校验失败。}
+        '409': {description: 用户名已被占用。}
+  /api/auth/password:
+    post:
+      summary: 修改当前账号密码
+      security:
+        - { Session: [], Csrf: [] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string, format: password }
+                newPassword: { type: string, format: password, minLength: 8, description: 最多 72 个 UTF-8 字节。 }
+      responses:
+        '204': {description: 密码已保存，旧会话失效。}
+        '400': {description: 当前密码错误或新密码不合规。}
+        '401': {description: 登录已失效。}
+        '403': {description: CSRF 校验失败。}
+  /api/auth/avatar:
+    get:
+      summary: 读取当前账号的头像
+      security:
+        - Session: []
+      responses:
+        '200':
+          description: JPEG 图片。
+          content:
+            image/jpeg:
+              schema: {type: string, format: binary}
+        '404': {description: 账号没有头像。}
+        '503': {description: 头像存储未配置。}
+    post:
+      summary: 上传当前账号的头像
+      security:
+        - { Session: [], Csrf: [] }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: JPG 或 PNG，最多 2 MB。 }
+      responses:
+        '200':
+          description: 返回刷新后的账号信息。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '400': {description: 图片内容或尺寸不合法。}
+        '413': {description: 文件太大。}
+        '503': {description: 头像存储未配置。}
+  /api/admin/orders:
+    get:
+      summary: 管理员分页查询订单
+      security:
+        - Session: []
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: size
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: refundPending
+          in: query
+          schema: { type: boolean, default: false }
+          description: 为 true 时仅返回待审核退款。
+      responses:
+        '200':
+          description: 订单分页，每行含 orderId、buyerId、amountCents、status、createdAt。
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 当前用户没有 ADMIN 角色（FORBIDDEN）。
+  '/api/admin/orders/{orderId}/refund-review':
+    post:
+      tags: [支付]
+      operationId: reviewRefund
+      summary: 管理员通过或驳回整单退款申请
+      security:
+        - { Session: [], Csrf: [] }
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [APPROVED, REJECTED] }
+      responses:
+        '200':
+          description: 返回审核后的订单。通过时交给后台退款。同一决定可安全重试。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          description: 审核决定或请求体不合法。
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 当前用户没有 ADMIN 角色，或 CSRF 校验失败。
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 无待审核申请、已作出不同决定，或原支付金额需核对。
+        '503':
+          $ref: '#/components/responses/PaymentStorageFailure'
+  /api/admin/products:
+    get:
+      tags: [商品]
+      summary: 管理员分页查询上架和下架商品
+      security:
+        - Session: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - name: keyword
+          in: query
+          description: 按商品名称或 SKU 匹配。
+          schema: {type: string, maxLength: 128}
+      responses:
+        '200':
+          description: 按商品编号排序的商品分页。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductPage'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: 需要管理员权限。}
+    post:
+      tags: [商品]
+      summary: 新增商品并选择是否立即上架
+      security:
+        - {Session: [], Csrf: []}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, priceCents, availableStock]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 100}
+                priceCents: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}
+                availableStock: {type: integer, format: int32, minimum: 0}
+                description: {type: string, maxLength: 2000}
+                publish: {type: boolean, default: false}
+      responses:
+        '201':
+          description: 新商品已保存，包含自动生成的 SKU、上架状态和 OSS 同步状态。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Product'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: 需要管理员权限及有效的 CSRF 令牌。}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  '/api/admin/products/{productId}/changes':
+    post:
+      tags: [商品]
+      summary: 修改描述、价格或库存，或上下架和逻辑删除
+      security:
+        - {Session: [], Csrf: []}
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, revision]
+              properties:
+                action: {type: string, enum: [DESCRIPTION, PRICE_STOCK, ON_SALE, OFF_SALE, DELETE]}
+                revision: {type: integer, minimum: 0}
+                description: {type: string, maxLength: 2000, description: 修改描述时必填。}
+                priceCents: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991, description: PRICE_STOCK 操作时与 availableStock 至少提供一项。}
+                availableStock: {type: integer, format: int32, minimum: 0, description: 新的可售库存，修改库存时必须同时提供 expectedStock。}
+                expectedStock: {type: integer, format: int32, minimum: 0, description: 页面打开时读到的可售库存。}
+      responses:
+        '200':
+          description: 返回更新后的商品。商品变更记录将在后台归档到 OSS。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Product'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: 需要管理员权限及有效的 CSRF 令牌。}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 商品版本或可售库存已变化，请重新获取。}
+  '/api/admin/products/{productId}/image':
+    post:
+      tags: [商品]
+      summary: 替换商品封面
+      security:
+        - {Session: [], Csrf: []}
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [revision, file]
+              properties:
+                revision: {type: integer, minimum: 0}
+                file: {type: string, format: binary, description: JPG 或 PNG，最大 2 MB，最长边 2048 像素。}
+      responses:
+        '200':
+          description: 图片已上传，返回带新 imageKey 的商品。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Product'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: 需要管理员权限及有效的 CSRF 令牌。}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 商品版本已变化，请重新获取。}
+        '413': {description: 文件超出上传大小限制。}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /api/products:
     get:
       tags:
         - 商品
       operationId: listProducts
       summary: 分页浏览和搜索商品
-      description: 按商品名称筛选后分页，结果按 productId 升序排列。 page × size ≤ 10000。
+      description: 仅返回上架商品。按商品名称筛选后分页，结果按 productId 升序排列。 page × size ≤ 10000。
       parameters:
         - $ref: '#/components/parameters/Trace'
         - $ref: '#/components/parameters/Page'
@@ -60,7 +372,7 @@ paths:
         - 商品
       operationId: getProduct
       summary: 查看商品详情
-      description: 订单服务可在内网复用此读取接口取得名称与单价。
+      description: 仅返回上架商品。订单服务可在内网复用此接口取得名称与单价。
       parameters:
         - $ref: '#/components/parameters/Trace'
         - $ref: '#/components/parameters/ProductId'
@@ -97,10 +409,11 @@ paths:
         - 订单
       operationId: createOrder
       summary: 提交订单并尝试扣库存
-      description: 首次持久接单返回 201，库存不足会返回状态为 REJECTED 的订单。库存响应不确定时保留 PENDING_STOCK。相同模拟用户、相同幂等键和相同参数重复提交时返回原订单当前状态。 订单号为 UUID v4；确认扣减进入待支付时记录 expiresAt，默认 15 分钟。
+      description: 单商品和购物车共用。首次持久接单返回 201，任一商品库存不足会返回 REJECTED。库存响应不确定时保留 PENDING_STOCK。相同买家、幂等键和商品件数重复提交时返回原订单。确认扣减后可在 15 分钟内支付。
+      security:
+        - { Session: [], Csrf: [] }
       parameters:
         - $ref: '#/components/parameters/Trace'
-        - $ref: '#/components/parameters/Buyer'
         - $ref: '#/components/parameters/Idem'
       requestBody:
         required: true
@@ -149,11 +462,16 @@ paths:
       operationId: listOrders
       summary: 分页查看我的订单
       description: 按 createdAt 降序、orderId 降序稳定排序。 page × size ≤ 10000。
+      security:
+        - { Session: [] }
       parameters:
         - $ref: '#/components/parameters/Trace'
-        - $ref: '#/components/parameters/Buyer'
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
+        - name: refundOnly
+          in: query
+          schema: { type: boolean, default: false }
+          description: 为 true 时按退款状态筛选订单，列表及总数均以筛选结果为准。
       responses:
         '200':
           description: 仅返回本用户订单。
@@ -183,9 +501,10 @@ paths:
       operationId: getOrder
       summary: 查看我的订单详情
       description: 读取本人的本地订单快照。待扣库存可刷新详情。付款后使用主动查单接口向支付宝确认收款。
+      security:
+        - { Session: [] }
       parameters:
         - $ref: '#/components/parameters/Trace'
-        - $ref: '#/components/parameters/Buyer'
         - $ref: '#/components/parameters/OrderId'
       responses:
         '200':
@@ -218,9 +537,10 @@ paths:
       operationId: startAlipaySandboxPayment
       summary: 发起支付宝沙箱支付
       description: 启用沙箱配置后可用。订单须为本人的 PENDING_PAYMENT 且未到截止时间。锁定订单并复用商户交易记录，由 SDK 本地签发收银台链接。请求体为空。
+      security:
+        - { Session: [], Csrf: [] }
       parameters:
         - $ref: '#/components/parameters/Trace'
-        - $ref: '#/components/parameters/Buyer'
         - $ref: '#/components/parameters/OrderId'
       responses:
         '200':
@@ -256,9 +576,10 @@ paths:
       operationId: queryAlipaySandboxPayment
       summary: 主动查询支付宝沙箱支付结果
       description: 启用沙箱配置后可用。订单服务按商户单号主动查单并由 SDK 对成功响应验签，核对商户单号和金额。成功或交易完成且流水有效时，在同一本地事务写入支付宝流水与 PAID。已有本地支付确认时直接返回。请求体为空。
+      security:
+        - { Session: [], Csrf: [] }
       parameters:
         - $ref: '#/components/parameters/Trace'
-        - $ref: '#/components/parameters/Buyer'
         - $ref: '#/components/parameters/OrderId'
       responses:
         '200':
@@ -291,12 +612,46 @@ paths:
           $ref: '#/components/responses/AlipayQueryFailure'
         '503':
           $ref: '#/components/responses/PaymentStorageFailure'
+  '/api/orders/{orderId}/payments/alipay/refund':
+    post:
+      tags: [支付]
+      operationId: requestFullAlipayRefund
+      summary: 买家申请整单沙箱退款
+      description: 空请求体。申请先等待管理员审核，通过后按原实付金额退款。一单只创建一笔申请，可通过订单详情查询进度。
+      security:
+        - { Session: [], Csrf: [] }
+      parameters:
+        - $ref: '#/components/parameters/Trace'
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '202':
+          description: 退款申请已受理或等待库存回补。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '200':
+          description: 重复申请返回已退款、待人工核对或审核驳回的订单。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/InvalidPaymentInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/PaymentStorageFailure'
+        '409':
+          description: 订单不能退款或支付流水不一致。
   /api/payments/alipay/notify:
     post:
       tags: [支付]
       operationId: receiveAlipaySandboxNotification
       summary: 接收支付宝沙箱服务端通知
-      description: 网关将公网 HTTPS 通知地址转到订单服务。使用 RSA2 验签并核对应用、卖家、交易和金额。无需演示用户请求头。
+      description: 网关将公网 HTTPS 通知地址转到订单服务。使用 RSA2 验签并核对应用、卖家、交易和金额。该入口由支付宝签名认证。
       requestBody:
         required: true
         content:
@@ -501,6 +856,14 @@ paths:
                 description: Prometheus 文本格式
 components:
   securitySchemes:
+    Session:
+      type: apiKey
+      in: cookie
+      name: MALL_SESSION
+    Csrf:
+      type: apiKey
+      in: header
+      name: X-CSRF-TOKEN
     InventoryCaller:
       type: apiKey
       in: header
@@ -522,17 +885,6 @@ components:
         minLength: 1
         maxLength: 64
         pattern: '^[A-Za-z0-9._-]+$'
-    Buyer:
-      name: X-Demo-User
-      in: header
-      required: true
-      description: 实训阶段模拟用户身份。只能读取本人名下订单。
-      schema:
-        type: string
-        minLength: 1
-        maxLength: 64
-        pattern: '^[A-Za-z0-9_-]{1,64}$'
-        example: demo-001
     Idem:
       name: Idempotency-Key
       in: header
@@ -586,16 +938,32 @@ components:
         maximum: 100
         default: 20
   schemas:
+    UserProfile:
+      type: object
+      required: [userId, username, displayName, role, avatarUploadEnabled]
+      properties:
+        userId: { type: string }
+        username: { type: string }
+        displayName: { type: string }
+        role: { type: string, enum: [USER, ADMIN] }
+        avatarUrl: { type: string, nullable: true }
+        avatarUploadEnabled: { type: boolean }
     OrderStatus:
       type: string
       enum:
         - PENDING_STOCK
         - PENDING_PAYMENT
         - PAID
+        - REFUND_PENDING
+        - REFUND_REJECTED
+        - REFUNDING
+        - REFUND_REVIEW
+        - REFUND_RELEASE
+        - REFUNDED
         - PENDING_RELEASE
         - CANCELLED
         - REJECTED
-      description: 订单状态包括 PENDING_STOCK、PENDING_PAYMENT、PAID、REJECTED、PENDING_RELEASE、CANCELLED。超时未付款的订单确认回补后进入 CANCELLED。
+      description: 已支付订单可申请全额退款，确认退款且回补完成后进入 REFUNDED。超时未付款的订单确认回补后进入 CANCELLED。
     Product:
       type: object
       required:
@@ -603,6 +971,10 @@ components:
         - name
         - priceCents
         - availableStock
+        - description
+        - imageKey
+        - status
+        - revision
       properties:
         productId:
           type: string
@@ -625,6 +997,11 @@ components:
           description: 查询时可售库存，下单时以实际扣减为准。
           minimum: 0
           example: 12
+        description: {type: string, maxLength: 2000}
+        imageKey: {type: string, nullable: true, description: 管理员上传的商品封面 OSS 对象键。}
+        status: {type: string, enum: [ON_SALE, OFF_SALE, DELETED]}
+        revision: {type: integer, minimum: 0, description: 每次商品编辑后递增，用于阻止旧页面覆盖更新。}
+        cloudSyncStatus: {type: string, enum: [PENDING, SYNCED], description: 后台返回的最近一次商品变更的 OSS 同步状态。}
     ProductPage:
       type: object
       required:
@@ -655,8 +1032,22 @@ components:
           format: int64
           example: 1
     CreateOrder:
-      type: object
       description: 服务端自行核价。客户端只发送商品和件数。
+      oneOf:
+        - $ref: '#/components/schemas/OrderRequestLine'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              minItems: 1
+              maxItems: 10
+              description: 每个商品编号只出现一次。
+              items:
+                $ref: '#/components/schemas/OrderRequestLine'
+    OrderRequestLine:
+      type: object
+      additionalProperties: false
       required:
         - productId
         - quantity
@@ -669,7 +1060,7 @@ components:
           maxLength: 128
         quantity:
           type: integer
-          description: 单个 SKU 的件数。
+          description: 商品件数。
           minimum: 1
           format: int32
           example: 1
@@ -701,17 +1092,17 @@ components:
           maxLength: 128
         productName:
           type: string
-          description: 下单时保存的名称快照。
+          description: 商品名称快照，合并订单返回商品摘要。
           example: 手冲细口壶
         quantity:
           type: integer
-          description: 单个 SKU 的件数。
+          description: 总件数。
           minimum: 1
           format: int32
           example: 1
         amountCents:
           type: integer
-          description: 下单时单价快照乘以件数，单位为人民币分。
+          description: 各商品下单时单价乘以件数之和，单位为人民币分。
           minimum: 0
           format: int64
           example: 16800
@@ -736,6 +1127,22 @@ components:
             - PAYMENT_TIMEOUT
             - null
           description: 正常支付时为空，超时待回补和已取消时为 PAYMENT_TIMEOUT。
+        itemCount:
+          type: integer
+          minimum: 1
+          maximum: 10
+          description: 不同商品种数。
+        items:
+          type: array
+          description: 合并订单的提交与详情返回按 SKU 保存的价格快照。
+          items:
+            type: object
+            required: [productId, productName, unitPriceCents, quantity]
+            properties:
+              productId: {type: string}
+              productName: {type: string}
+              unitPriceCents: {type: integer, format: int64, minimum: 0}
+              quantity: {type: integer, format: int32, minimum: 1}
     OrderPage:
       type: object
       required:
@@ -871,7 +1278,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Unauthorized:
-      description: 缺少模拟用户请求头（DEMO_USER_REQUIRED）。
+      description: 需要已登录的商城会话（LOGIN_REQUIRED）。
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestId'
@@ -959,7 +1366,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     InvalidPaymentInput:
-      description: VALIDATION_ERROR。X-Demo-User 格式不合法，或 orderId 空白/超过 128 个字符。
+      description: VALIDATION_ERROR。orderId 空白或超过 128 个字符。
       headers:
         X-Request-ID:
           $ref: '#/components/headers/RequestId'

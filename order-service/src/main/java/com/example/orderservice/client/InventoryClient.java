@@ -1,6 +1,7 @@
 package com.example.orderservice.client;
 
 import com.example.orderservice.pojo.Order;
+import com.example.orderservice.pojo.OrderLine;
 import com.example.orderservice.pojo.ProductSnapshot;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
@@ -13,6 +14,9 @@ import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.server.ResponseStatusException;
+import java.util.Comparator;
+import java.util.List;
+import java.util.function.Predicate;
 
 /** 订单服务访问商品库存服务的 HTTP 客户端，负责查商品、扣减和回补库存。 */
 @Component
@@ -83,29 +87,52 @@ public class InventoryClient {
 
     private StockResult submit(String path, StockResult expected, Order order, String requestId) {
         var command = new StockCommand(order.getOrderId(), order.getProductId(), order.getQuantity());
+        return send(path, expected, command.orderId(), command, StockReceipt.class,
+                receipt -> matchesReceipt(command, receipt, expected.name()), requestId);
+    }
+
+    public StockResult deductBatch(String orderId, List<OrderLine> items, String requestId) {
+        return submitBatch("/internal/inventory/batch-deductions", StockResult.DEDUCTED, orderId, items, requestId);
+    }
+
+    public StockResult releaseBatch(String orderId, List<OrderLine> items, String requestId) {
+        return submitBatch("/internal/inventory/batch-releases", StockResult.RELEASED, orderId, items, requestId);
+    }
+
+    private StockResult submitBatch(String path, StockResult expected, String orderId, List<OrderLine> items, String requestId) {
+        var lines = items.stream().map(item -> new StockLine(item.productId(), item.quantity()))
+                .sorted(Comparator.comparing(StockLine::productId)).toList();
+        var command = new BatchCommand(orderId, lines);
+        return send(path, expected, orderId, command, BatchReceipt.class,
+                receipt -> receipt != null && orderId.equals(receipt.orderId())
+                        && expected.name().equals(receipt.operation()) && lines.equals(receipt.items()), requestId);
+    }
+
+    private <T> StockResult send(String path, StockResult expected, String orderId, Object command,
+                                 Class<T> receiptType, Predicate<T> matches, String requestId) {
         try {
-            StockReceipt receipt = restClient.post()
+            T receipt = restClient.post()
                     .uri(path)
                     .header("X-Inventory-Token", token)
                     .header("X-Request-ID", requestId)
                     .body(command)
                     .retrieve()
-                    .body(StockReceipt.class);
-            if (matchesReceipt(command, receipt, expected.name())) {
+                    .body(receiptType);
+            if (matches.test(receipt)) {
                 return expected;
             }
-            log.warn("库存回执无效 orderId={} operation={} requestId={}", command.orderId(), expected, requestId);
+            log.warn("库存回执无效 orderId={} operation={} requestId={}", orderId, expected, requestId);
         } catch (HttpClientErrorException e) {
             StockResult rejection = readRejection(e, expected);
             if (rejection != StockResult.UNKNOWN) {
                 return rejection;
             }
             log.warn("库存接口拒绝请求 orderId={} operation={} requestId={} status={}",
-                    command.orderId(), expected, requestId, e.getStatusCode().value());
+                    orderId, expected, requestId, e.getStatusCode().value());
         } catch (RestClientException e) {
             // 网络、配置或存储故障恢复后，沿同一个订单号重试。
             log.warn("库存结果未知 orderId={} operation={} requestId={} error={}",
-                    command.orderId(), expected, requestId, e.getClass().getSimpleName());
+                    orderId, expected, requestId, e.getClass().getSimpleName());
         }
         return StockResult.UNKNOWN;
     }
@@ -146,6 +173,9 @@ public class InventoryClient {
     private record StockCommand(String orderId, String productId, Integer quantity) {}
 
     private record StockReceipt(String orderId, String productId, Integer quantity, String operation) {}
+    private record StockLine(String productId, int quantity) {}
+    private record BatchCommand(String orderId, List<StockLine> items) {}
+    private record BatchReceipt(String orderId, List<StockLine> items, String operation) {}
 
     // 扣减分支只需要错误码，允许响应包含 message 和 requestId 等字段。
     @JsonIgnoreProperties(ignoreUnknown = true)

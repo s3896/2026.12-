@@ -70,7 +70,7 @@ public class AlipaySandboxService {
         Order order = orderService.getOrder(buyerId, orderId);
         String savedOrderId = order.getOrderId();
         AlipaySandboxPayment payment = requirePayment(savedOrderId);
-        if (payment.paidAt() != null && "PAID".equals(order.getStatus())) {
+        if (payment.paidAt() != null && paymentRecorded(order)) {
             return order;
         }
         // 支付宝网络请求在事务外执行，查单超时不会占用订单行锁。
@@ -187,7 +187,7 @@ public class AlipaySandboxService {
         Order order = lockOrder(buyerId, orderId);
         AlipaySandboxPayment payment = requirePayment(orderId);
         checkQueriedPayment(order, payment, queriedPayment);
-        if (payment.paidAt() != null && tradeNo.equals(payment.tradeNo()) && "PAID".equals(order.getStatus())) {
+        if (payment.paidAt() != null && tradeNo.equals(payment.tradeNo()) && paymentRecorded(order)) {
             return order;
         }
         if (payment.paidAt() != null || !"PENDING_PAYMENT".equals(order.getStatus())) {
@@ -207,6 +207,11 @@ public class AlipaySandboxService {
                     }
                 });
         return orderService.getOrder(buyerId, orderId);
+    }
+
+    // 原支付事实在退款后仍然成立，延迟的支付通知也要能幂等应答。
+    private static boolean paymentRecorded(Order order) {
+        return "PAID".equals(order.getStatus()) || order.getStatus().startsWith("REFUND");
     }
 
     private Order lockOrder(String buyerId, String orderId) {

@@ -3,6 +3,7 @@ package com.example.orderservice.Service;
 import com.example.orderservice.Mapper.OrderMapper;
 import com.example.orderservice.client.InventoryClient;
 import com.example.orderservice.pojo.Order;
+import com.example.orderservice.pojo.OrderLine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -11,6 +12,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.util.UUID;
+import java.util.List;
 
 @Service
 public class StockReservationService {
@@ -32,7 +34,8 @@ public class StockReservationService {
         try {
             // 认领、HTTP 调用和状态更新各自执行，HTTP 等待不占用订单库事务。
             if (orders.claimStockAttempt(orderId) == 1) {
-                var result = inventory.deduct(order, requestId);
+                var result = order.getItemCount() == 1 ? inventory.deduct(order, requestId)
+                        : inventory.deductBatch(orderId, itemsFor(order), requestId);
                 switch (result) {
                     case DEDUCTED, OUT_OF_STOCK -> {
                         if (orders.completeStockAttempt(orderId, result == InventoryClient.StockResult.DEDUCTED) == 1) {
@@ -57,6 +60,12 @@ public class StockReservationService {
         }
     }
 
+    private List<OrderLine> itemsFor(Order order) {
+        var items = orders.findItems(order.getOrderId());
+        if (items.size() != order.getItemCount()) throw new IllegalStateException("订单商品明细数量不完整");
+        return items;
+    }
+
     // 这里处理的是已经确认可以释放的订单，与支付开关、密钥和查单无关。
     @Scheduled(fixedDelayString = "${inventory.release-recovery-delay-ms:5000}")
     public void recoverReleases() {
@@ -67,7 +76,8 @@ public class StockReservationService {
                 if (orders.claimPaymentTimeoutAttempt(orderId, order.getStatus()) != 1) {
                     continue;
                 }
-                var result = inventory.release(order, requestId);
+                var result = order.getItemCount() == 1 ? inventory.release(order, requestId)
+                        : inventory.releaseBatch(orderId, itemsFor(order), requestId);
                 if (result == InventoryClient.StockResult.RELEASED) {
                     if (orders.completeStockRelease(orderId) == 1) {
                         log.info("订单库存已回补 orderId={} requestId={}", orderId, requestId);

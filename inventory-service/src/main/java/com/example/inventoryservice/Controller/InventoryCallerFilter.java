@@ -25,11 +25,6 @@ public class InventoryCallerFilter {
         boolean configured = token.matches("[A-Za-z0-9_-]{32,128}");
         var filter = new OncePerRequestFilter() {
             @Override
-            protected boolean shouldNotFilter(HttpServletRequest request) {
-                return !"POST".equals(request.getMethod());
-            }
-
-            @Override
             protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
                     throws ServletException, IOException {
                 String given = request.getHeader("X-Inventory-Token");
@@ -47,7 +42,7 @@ public class InventoryCallerFilter {
                         configured ? "库存接口需要订单服务凭证" : "库存接口凭证未配置或格式不合法", requestId));
             }
         };
-        // 为整个内部库存命名空间注册过滤器，后续新增写接口也使用同一规则。
+        // 内部商品列表和库存操作都只允许服务之间调用。
         var registration = new FilterRegistrationBean<OncePerRequestFilter>(filter);
         registration.addUrlPatterns("/internal/inventory/*");
         return registration;

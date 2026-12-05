@@ -16,7 +16,10 @@ application-local.properties
 application-local.yml
 application-local.yaml
 
-# 前端依赖、日志和系统文件
+# 前端依赖、Python 缓存、日志和系统文件
+__pycache__/
+*.pyc
+.pytest_cache/
 node_modules/
 /frontend/dist/
 *.log
@@ -25,5 +28,15 @@ Thumbs.db
 ~$*
 
 # 本机密钥与账号，绝不入库
-沙箱账号.txt
+/.local/
+/微服务电商平台迁移/
+/沙箱账号.txt
+/alipay-public-key.txt
 /db/00-create-databases.local.sql
+*-private-key.txt
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.sql.gz

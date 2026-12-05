@@ -1,6 +1,7 @@
 package com.example.orderservice.Controller;
 
 import com.example.orderservice.Service.AlipaySandboxException;
+import com.example.orderservice.Service.AccountService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -18,12 +19,13 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.UUID;
 //这个类的工作是把订单接口遇到的异常转换成前端能看懂的 HTTP 响应
 /** 将订单和支付接口的异常转换为统一的 JSON 响应。 */
-@RestControllerAdvice(assignableTypes = {OrderController.class, AlipaySandboxController.class})
+@RestControllerAdvice(assignableTypes = {OrderController.class, AlipaySandboxController.class, RefundController.class,
+        AuthController.class, AdminOrderController.class, AdminProductController.class})
 public class OrderApiErrors {
     private static final Logger log = LoggerFactory.getLogger(OrderApiErrors.class);
     private static final String TRACE_HEADER = "X-Request-ID";
 //给给当前 HTTP 请求确定一个 requestId，并保证后面再调用时还能拿到同一个值
-    static String requestId(HttpServletRequest request, HttpServletResponse response) {
+    public static String requestId(HttpServletRequest request, HttpServletResponse response) {
         // Controller 可能已经分配过编号，异常处理时沿用响应头中的同一个值。
         String id = response.getHeader(TRACE_HEADER);
         if (id == null) {
@@ -43,7 +45,7 @@ public class OrderApiErrors {
                                                        HttpServletResponse response) {
         String code = switch (e.getStatusCode().value()) {
             case 400 -> "VALIDATION_ERROR";
-            case 401 -> "DEMO_USER_REQUIRED";
+            case 401 -> "LOGIN_REQUIRED";
             case 404 -> "NOT_FOUND";
             case 409 -> "IDEMPOTENCY_CONFLICT";
             case 502 -> "BAD_GATEWAY";
@@ -51,6 +53,9 @@ public class OrderApiErrors {
         };
         if (e instanceof AlipaySandboxException paymentError) {
             code = paymentError.code();
+        }
+        if (e instanceof AccountService.Problem accountError) {
+            code = accountError.code();
         }
         if (e.getStatusCode().value() == 429) {
             response.setHeader("Retry-After", "4");
@@ -72,13 +77,13 @@ public class OrderApiErrors {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ErrorBody> invalidBody(HttpServletRequest request, HttpServletResponse response) {
         return ResponseEntity.badRequest()
-                .body(new ErrorBody("VALIDATION_ERROR", "请检查下单请求体", requestId(request, response)));
+                .body(new ErrorBody("VALIDATION_ERROR", "请检查请求体格式", requestId(request, response)));
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<ErrorBody> invalidQuery(HttpServletRequest request, HttpServletResponse response) {
         return ResponseEntity.badRequest()
-                .body(new ErrorBody("VALIDATION_ERROR", "page 和 size 必须是整数", requestId(request, response)));
+                .body(new ErrorBody("VALIDATION_ERROR", "查询参数格式不正确", requestId(request, response)));
     }
 
     // 数据库异常的详细原因留在服务端日志，前端收到带追踪编号的 503。

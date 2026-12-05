@@ -14,7 +14,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.UUID;
 
-@RestControllerAdvice(assignableTypes = InventoryDeductionController.class)
+@RestControllerAdvice(assignableTypes = {InventoryDeductionController.class, AdminCatalogController.class})
 public class InventoryApiErrors {
     private static final String TRACE_HEADER = "X-Request-ID";
 
@@ -35,6 +35,7 @@ public class InventoryApiErrors {
                                                        HttpServletResponse response) {
         String code = switch (e.getStatusCode().value()) {
             case 400 -> "VALIDATION_ERROR";
+            case 404 -> "NOT_FOUND";
             case 409 -> "INVENTORY_CONFLICT";
             default -> "SERVICE_UNAVAILABLE";
         };

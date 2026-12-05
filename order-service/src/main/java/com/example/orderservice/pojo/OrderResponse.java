@@ -1,7 +1,9 @@
 package com.example.orderservice.pojo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 
 /**
  * 返回给前端的订单 DTO。下单、订单详情和分页列表共用这套订单字段。
@@ -16,7 +18,9 @@ public record OrderResponse(
         String status,
         Instant createdAt,
         Instant expiresAt,
-        String cancelReason
+        String cancelReason,
+        int itemCount,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<OrderLine> items
 ) {
 //    把查到的 Order 转成接口要返回的 OrderResponse
     public static OrderResponse from(Order order) {
@@ -33,7 +37,9 @@ public record OrderResponse(
                 order.getStatus(),
                 order.getCreatedAt().toInstant(ZoneOffset.UTC),
                 expiresAt,
-                order.getCancelReason()
+                order.getCancelReason(),
+                order.getItemCount(),
+                order.getItems()
         );
     }
 }

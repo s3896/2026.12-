@@ -2,6 +2,7 @@ package com.example.orderservice.pojo;
 
 import lombok.Data;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /** 订单实体，对应 order_db 的 orders 表，供订单服务通过 MyBatis 保存和查询订单。 */
 @Data
@@ -18,10 +19,12 @@ public class Order {
     private String productName;
     // 下单时的商品单价，单位为分。例如 16800 表示 168 元。
     private Long unitPriceCents;
-    // 本次购买的件数，至少为 1。
+    // 本次购买的总件数，至少为 1。
     private Integer quantity;
-    // 订单总金额，单位为分。等于下单时的单价乘以件数。
+    // 订单总金额，单位为分。合并单按明细汇总。
     private Long amountCents;
+    private int itemCount = 1;
+    private List<OrderLine> items;
     // 订单当前状态，例如 PENDING_STOCK（待扣库存）、PAID（已支付）。
     private String status;
     // 支付截止时间。首次进入待支付时设置为当时起 15 分钟

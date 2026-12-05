@@ -17,8 +17,8 @@ const mime = {
   '.pdf': 'application/pdf',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 };
-const requestHeaders = ['accept', 'content-type', 'content-length', 'x-demo-user', 'idempotency-key', 'x-request-id'];
-const responseHeaders = ['content-type', 'location', 'retry-after', 'x-request-id'];
+const requestHeaders = ['accept', 'content-type', 'content-length', 'cookie', 'x-csrf-token', 'idempotency-key', 'x-request-id'];
+const responseHeaders = ['content-type', 'location', 'retry-after', 'set-cookie', 'x-request-id'];
 
 function reply(res, status, code, message) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -27,9 +27,14 @@ function reply(res, status, code, message) {
 
 function apiOrigin(method, path) {
   if (method === 'GET' && /^\/api\/products(?:\/[^/]+)?$/.test(path)) return gateway || inventory;
+  if (method === 'GET' && ['/api/auth/me', '/api/auth/csrf', '/api/auth/avatar', '/api/admin/orders', '/api/admin/products'].includes(path)) return gateway || orders;
+  if (method === 'POST' && ['/api/auth/login', '/api/auth/logout', '/api/auth/username', '/api/auth/password', '/api/auth/avatar'].includes(path)) return gateway || orders;
+  if (method === 'POST' && /^\/api\/admin\/orders\/[^/]+\/refund-review$/.test(path)) return gateway || orders;
+  if (method === 'POST' && path === '/api/admin/products') return gateway || orders;
+  if (method === 'POST' && /^\/api\/admin\/products\/[^/]+\/(changes|image)$/.test(path)) return gateway || orders;
   if (method === 'GET' && /^\/api\/orders(?:\/[^/]+)?$/.test(path)) return gateway || orders;
   if (method === 'POST' && (path === '/api/orders' || path === '/demo/payments'
-    || /^\/api\/orders\/[^/]+\/payments\/alipay(?:\/query)?$/.test(path))) return gateway || orders;
+    || /^\/api\/orders\/[^/]+\/payments\/alipay(?:\/(?:query|refund))?$/.test(path))) return gateway || orders;
   return null;
 }
 
@@ -38,7 +43,7 @@ function proxy(req, res, origin, url) {
   target.pathname = url.pathname;
   target.search = url.search;
   const headers = Object.fromEntries(requestHeaders
-    .filter(name => req.headers[name] !== undefined)
+    .filter(name => req.headers[name] !== undefined && !(name === 'cookie' && url.pathname.startsWith('/api/products')))
     .map(name => [name, req.headers[name]]));
   const request = target.protocol === 'https:' ? httpsRequest : httpRequest;
   const upstream = request(target, { method: req.method, headers }, response => {

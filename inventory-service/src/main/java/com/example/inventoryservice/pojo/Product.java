@@ -1,5 +1,7 @@
 package com.example.inventoryservice.pojo;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -18,4 +20,12 @@ public class Product {
     private Long priceCents;
 //    商品当前可售数量
     private Integer availableStock;
+    private String description;
+    private String imageKey;
+    private String status;
+    private Integer revision;
+    @JsonIgnore
+    private String lastChangeId;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String cloudSyncStatus;
 }

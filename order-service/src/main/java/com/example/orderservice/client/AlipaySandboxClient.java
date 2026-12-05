@@ -7,12 +7,18 @@ import com.alipay.api.DefaultAlipayClient;
 import com.alipay.api.domain.AlipayTradeCloseModel;
 import com.alipay.api.domain.AlipayTradePagePayModel;
 import com.alipay.api.domain.AlipayTradeQueryModel;
+import com.alipay.api.domain.AlipayTradeRefundModel;
+import com.alipay.api.domain.AlipayTradeFastpayRefundQueryModel;
 import com.alipay.api.internal.parser.json.ObjectJsonParser;
 import com.alipay.api.request.AlipayTradeCloseRequest;
 import com.alipay.api.request.AlipayTradePagePayRequest;
 import com.alipay.api.request.AlipayTradeQueryRequest;
+import com.alipay.api.request.AlipayTradeRefundRequest;
+import com.alipay.api.request.AlipayTradeFastpayRefundQueryRequest;
 import com.alipay.api.response.AlipayTradeCloseResponse;
 import com.alipay.api.response.AlipayTradeQueryResponse;
+import com.alipay.api.response.AlipayTradeRefundResponse;
+import com.alipay.api.response.AlipayTradeFastpayRefundQueryResponse;
 import com.example.orderservice.Service.AlipaySandboxException;
 import com.example.orderservice.pojo.AlipaySandboxPayment;
 import org.springframework.beans.factory.annotation.Value;
@@ -209,6 +215,56 @@ public class AlipaySandboxClient {
                 || !tradeNo.equals(response.getTradeNo())) {
             throw gatewayError("支付宝沙箱未确认关闭该交易");
         }
+    }
+
+    /** 全额原路退。同一支付只允许一个商户退款单号，重复提交仍是同一笔业务。 */
+    public boolean refund(AlipaySandboxPayment payment, String requestNo) {
+        var model = new AlipayTradeRefundModel();
+        model.setOutTradeNo(payment.outTradeNo());
+        model.setTradeNo(payment.tradeNo());
+        model.setOutRequestNo(requestNo);
+        model.setRefundAmount(amount(payment).toPlainString());
+        var request = new AlipayTradeRefundRequest();
+        request.setBizModel(model);
+        AlipayTradeRefundResponse response;
+        try {
+            response = client.execute(request);
+        } catch (AlipayApiException | RuntimeException e) {
+            throw sdkFailure("退款", payment, e);
+        }
+        if (response == null || !response.isSuccess()) {
+            log.warn("沙箱退款待核实 outRequestNo={} subCode={}", requestNo,
+                    response == null ? "NO_RESPONSE" : safeCode(response.getSubCode()));
+            return false;
+        }
+        if (!payment.outTradeNo().equals(response.getOutTradeNo()) || !payment.tradeNo().equals(response.getTradeNo())
+                || !matchesAmount(payment, response.getRefundFee())) {
+            throw gatewayError("支付宝退款回执与支付流水不一致");
+        }
+        // fund_change=N 也可能表示先前已成功，须按本次退款单号核实。
+        return "Y".equals(response.getFundChange());
+    }
+
+    public boolean queryRefund(AlipaySandboxPayment payment, String requestNo) {
+        var model = new AlipayTradeFastpayRefundQueryModel();
+        model.setOutTradeNo(payment.outTradeNo());
+        model.setOutRequestNo(requestNo);
+        var request = new AlipayTradeFastpayRefundQueryRequest();
+        request.setBizModel(model);
+        AlipayTradeFastpayRefundQueryResponse response;
+        try {
+            response = client.execute(request);
+        } catch (AlipayApiException | RuntimeException e) {
+            throw sdkFailure("查询退款", payment, e);
+        }
+        if (response == null || !response.isSuccess() || !"REFUND_SUCCESS".equals(response.getRefundStatus())) {
+            return false;
+        }
+        if (!requestNo.equals(response.getOutRequestNo()) || !payment.outTradeNo().equals(response.getOutTradeNo())
+                || !payment.tradeNo().equals(response.getTradeNo()) || !matchesAmount(payment, response.getRefundAmount())) {
+            throw gatewayError("支付宝退款查询回执与本次退款申请不一致");
+        }
+        return true;
     }
 
     public static boolean matchesAmount(AlipaySandboxPayment payment, String total) {
