@@ -31,7 +31,7 @@ P03 负责 C HTTP 网关。P07 负责 Java 订单服务和商品库存服务。�
    SOURCE inventory-service/db/seed.sql;
    ~~~
 
-   空库执行上面四条即可。样例包括手冲细口壶、手摇磨豆机、电子咖啡秤和玻璃分享壶。已有订单表时跳过订单库建表，改为依次执行[订单扣减恢复迁移](order-service/db/migrate-stock-recovery.sql)、[超时关单迁移](order-service/db/migrate-payment-timeout.sql)和[库存异常处理迁移](order-service/db/migrate-inventory-review.sql)；库存库仍执行建表脚本创建库存流水。
+   空库执行上面四条即可。样例包括手冲细口壶、玻璃滤杯、陶瓷咖啡杯、手摇磨豆机、电子咖啡秤和玻璃分享壶。已有订单表时跳过订单库建表，改为依次执行[订单扣减恢复迁移](order-service/db/migrate-stock-recovery.sql)、[超时关单迁移](order-service/db/migrate-payment-timeout.sql)和[库存异常处理迁移](order-service/db/migrate-inventory-review.sql)；库存库仍执行建表脚本创建库存流水。
 3. 在两个服务的 IDEA 运行配置中设置相同的 `INVENTORY_INTERNAL_TOKEN`，然后先启动 InventoryServiceApplication，再启动 OrderServiceApplication。库存库连接配置为 INVENTORY_DB_URL、INVENTORY_DB_USER 和 INVENTORY_DB_PASSWORD，订单库对应 ORDER_DB_URL、ORDER_DB_USER 和 ORDER_DB_PASSWORD。数据库密码在 IDEA 运行配置中设置，两个账号各自授权相应的库。订单服务通过 INVENTORY_BASE_URL 访问库存服务，默认 http://127.0.0.1:8083。库存写接口要求 `X-Inventory-Token`。8083 默认绑定 127.0.0.1，跨机器联调时绑定受控内网地址，公网入口不转发 `/internal/`。
 4. 在项目根目录运行下面的命令，再打开 http://127.0.0.1:4173 。首次启动或依赖锁文件变化后执行 npm ci。
 
